@@ -1,0 +1,6 @@
+{
+  "name": "ClearBasis — Home Sale Break-Even Calculator",
+  "description": "Calculate the exact home sale price required to break even after mortgage payments, interest, capital improvements, ongoing ownership costs, selling fees, and taxes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
