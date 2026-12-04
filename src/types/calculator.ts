@@ -58,6 +58,7 @@ export interface CalculatorInputs {
   fixedSellingCosts: number; // Staging, pre-sale repairs, attorney, moving, concessions
   taxStatus: TaxFilingStatus;
   capitalGainsTaxRate: number; // % (e.g. 15 or 20)
+  targetProfitMarginPercent: number; // % of total cash invested (0 = break-even)
 }
 
 export interface AmortizationMonth {
@@ -126,6 +127,8 @@ export interface BreakEvenMetrics {
   totalPIPaid: number;
   totalPrincipalPaid: number;
   totalInterestPaid: number;
+  interestShareOfPIPercent: number;
+  interestImpactOnSalePrice: number;
   remainingBalance: number;
   totalPmiPaid: number;
   pmiMonthsCharged: number;
@@ -156,6 +159,12 @@ export interface BreakEvenMetrics {
   adjustedTaxBasis: number; // PurchasePrice + BuyerClosing + Improvements
   taxExclusionAmount: number; // $250k / $500k if primary >= 24 mos, else 0
 
+  // Target Profit Margin results
+  targetProfitMarginPercent: number;
+  targetProfitDollar: number;
+  targetSalePrice: number;
+  targetSaleDetails: SaleSimulationResult;
+
   // Key Break-Even Thresholds
   fullBreakEvenPrice: number;
   fullBreakEvenDetails: SaleSimulationResult;
@@ -176,4 +185,44 @@ export interface PresetScenario {
   inputs: CalculatorInputs;
 }
 
-export type ActiveView = 'calculator' | 'breakdown' | 'amortization' | 'scenarios';
+export type PropertyType = 'Single Family' | 'Condo / Townhome' | 'Multi-Family' | 'Other';
+
+export interface PropertyProfile {
+  address: string;
+  propertyType: PropertyType;
+  bedrooms: number;
+  bathrooms: number;
+  sqft: number;
+  manualRealisticPrice: number | null;
+}
+
+export interface ComparableListing {
+  address: string;
+  price: number;
+  status: 'Sold' | 'Active' | 'Pending' | 'Estimated';
+  beds: number | null;
+  baths: number | null;
+  sqft: number | null;
+  pricePerSqft: number | null;
+  distanceOrArea: string;
+  dateLabel: string;
+  notes: string;
+  sourceUrl?: string;
+}
+
+export interface MarketCompsReport {
+  normalizedArea: string;
+  estimatedLow: number;
+  estimatedMedian: number;
+  estimatedHigh: number;
+  medianPricePerSqft: number | null;
+  marketCondition: 'Seller Market' | 'Balanced Market' | 'Buyer Market' | 'Mixed';
+  confidence: 'High' | 'Moderate' | 'Limited Data';
+  summary: string;
+  pricingAdvice: string;
+  comparables: ComparableListing[];
+  sources: { title: string; uri: string }[];
+  searchedAt: string;
+}
+
+export type ActiveView = 'calculator' | 'market' | 'breakdown' | 'amortization' | 'scenarios';

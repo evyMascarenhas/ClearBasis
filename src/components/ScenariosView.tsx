@@ -32,7 +32,22 @@ export function ScenariosView({
     { label: '-10% Below Break-Even', price: base * 0.9, isBenchmark: false },
     { label: '-5% Below Break-Even', price: base * 0.95, isBenchmark: false },
     { label: 'Capital Break-Even', price: metrics.capitalBreakEvenPrice, isBenchmark: true },
-    { label: 'Full Break-Even Target', price: base, isBenchmark: true, isPrimary: true },
+    {
+      label: 'Full Break-Even (0% Profit)',
+      price: base,
+      isBenchmark: true,
+      isPrimary: metrics.targetProfitMarginPercent === 0,
+    },
+    ...(metrics.targetProfitMarginPercent > 0
+      ? [
+          {
+            label: `Target Sale Price (+${formatPercent(metrics.targetProfitMarginPercent, 1)} Profit)`,
+            price: metrics.targetSalePrice,
+            isBenchmark: true,
+            isPrimary: true,
+          },
+        ]
+      : []),
     { label: '+5% Above Break-Even', price: base * 1.05, isBenchmark: false },
     { label: '+10% Above Break-Even', price: base * 1.1, isBenchmark: false },
     { label: '+15% Above Break-Even', price: base * 1.15, isBenchmark: false },

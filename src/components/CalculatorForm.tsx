@@ -1,4 +1,6 @@
-import { BreakEvenMetrics, CalculatorInputs, TaxFilingStatus } from '../types/calculator';
+import { useState } from 'react';
+import { CalendarRange, ChevronDown, ChevronUp, Download, ExternalLink } from 'lucide-react';
+import { ActiveView, BreakEvenMetrics, CalculatorInputs, TaxFilingStatus } from '../types/calculator';
 import {
   formatCurrency,
   formatMonthsAsDuration,
@@ -12,18 +14,26 @@ interface CalculatorFormProps {
   metrics: BreakEvenMetrics;
   onUpdate: <K extends keyof CalculatorInputs>(key: K, value: CalculatorInputs[K]) => void;
   onPatch: (patch: Partial<CalculatorInputs>) => void;
+  onNavigateView: (view: ActiveView) => void;
+  onExportAmortizationCsv: () => void;
 }
 
 const TERM_OPTIONS = [15, 20, 30];
 const DURATION_QUICK_MONTHS = [12, 24, 36, 60, 84, 120];
+const PROFIT_MARGIN_QUICK_OPTIONS = [0, 5, 10, 15, 20, 25];
 
 export function CalculatorForm({
   inputs,
   metrics,
   onUpdate,
   onPatch,
+  onNavigateView,
+  onExportAmortizationCsv,
 }: CalculatorFormProps) {
+  const [showInlineAmortization, setShowInlineAmortization] = useState(false);
+  const [inlineScheduleScope, setInlineScheduleScope] = useState<'ownership' | 'yearly'>('ownership');
   const maxSliderMonths = Math.max(inputs.loanTermYears * 12, inputs.monthsOwned, 120);
+  const ownershipMonths = metrics.monthlySchedule.slice(0, Math.max(0, inputs.monthsOwned));
 
   const handleDownPaymentModeChange = (newMode: 'percent' | 'dollar') => {
     if (newMode === inputs.downPaymentMode) return;
@@ -349,30 +359,249 @@ export function CalculatorForm({
           </div>
 
           {/* Inline Mortgage Amortization Readout Strip */}
-          <div className="pt-4 border-t border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <div>
-              <div className="text-xs text-slate-500">Monthly P&amp;I</div>
-              <div className="mt-0.5 text-sm font-mono font-semibold text-slate-900 tabular-nums">
-                {formatCurrency(metrics.monthlyPI)}
+          <div className="pt-4 border-t border-slate-200 space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div>
+                <div className="text-xs text-slate-500">Monthly P&amp;I</div>
+                <div className="mt-0.5 text-sm font-mono font-semibold text-slate-900 tabular-nums">
+                  {formatCurrency(metrics.monthlyPI)}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-500">Principal Paid</div>
+                <div className="mt-0.5 text-sm font-mono font-semibold text-emerald-700 tabular-nums">
+                  {formatCurrency(metrics.totalPrincipalPaid)}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-500">Accumulated Interest</div>
+                <div className="mt-0.5 text-sm font-mono font-semibold text-teal-800 tabular-nums">
+                  {formatCurrency(metrics.totalInterestPaid)}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-slate-500">Remaining Balance</div>
+                <div className="mt-0.5 text-sm font-mono font-semibold text-slate-900 tabular-nums">
+                  {formatCurrency(metrics.remainingBalance)}
+                </div>
               </div>
             </div>
-            <div>
-              <div className="text-xs text-slate-500">Principal Paid</div>
-              <div className="mt-0.5 text-sm font-mono font-semibold text-emerald-700 tabular-nums">
-                {formatCurrency(metrics.totalPrincipalPaid)}
+
+            {/* Accumulated Interest Share & Break-Even Impact */}
+            {metrics.totalPIPaid > 0 && (
+              <div className="space-y-2 pt-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                  <span className="text-slate-600">
+                    Interest share of payments made:{' '}
+                    <strong className="font-mono text-slate-900 tabular-nums">
+                      {formatPercent(metrics.interestShareOfPIPercent, 1)} interest
+                    </strong>{' '}
+                    <span className="text-slate-400" aria-hidden="true">
+                      ·
+                    </span>{' '}
+                    <span className="font-mono text-emerald-700 tabular-nums">
+                      {formatPercent(100 - metrics.interestShareOfPIPercent, 1)} principal
+                    </span>
+                  </span>
+                  <span className="text-slate-500 tabular-nums">
+                    Adds{' '}
+                    <strong className="font-mono text-slate-900">
+                      +{formatCurrency(metrics.interestImpactOnSalePrice)}
+                    </strong>{' '}
+                    to break-even price
+                  </span>
+                </div>
+                <div
+                  className="h-2 w-full rounded-full overflow-hidden flex bg-slate-100"
+                  role="img"
+                  aria-label="Interest versus principal split of mortgage payments made"
+                >
+                  <div
+                    className="bg-teal-700 h-full transition-all duration-200"
+                    style={{ width: `${Math.min(100, metrics.interestShareOfPIPercent)}%` }}
+                  />
+                  <div
+                    className="bg-emerald-600 h-full transition-all duration-200"
+                    style={{ width: `${Math.max(0, 100 - metrics.interestShareOfPIPercent)}%` }}
+                  />
+                </div>
               </div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-500">Interest Paid</div>
-              <div className="mt-0.5 text-sm font-mono font-semibold text-slate-900 tabular-nums">
-                {formatCurrency(metrics.totalInterestPaid)}
+            )}
+
+            {/* Inline Amortization Schedule Generator */}
+            <div className="pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowInlineAmortization((prev) => !prev)}
+                  aria-expanded={showInlineAmortization}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
+                >
+                  <CalendarRange className="w-3.5 h-3.5" aria-hidden="true" />
+                  {showInlineAmortization
+                    ? 'Hide Amortization Schedule'
+                    : 'Generate Amortization Schedule'}
+                  {showInlineAmortization ? (
+                    <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+
+                <div className="flex items-center gap-4 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateView('amortization')}
+                    className="inline-flex items-center gap-1 text-slate-600 hover:text-teal-800 hover:underline transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <span>Full Chart View</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onExportAmortizationCsv}
+                    className="inline-flex items-center gap-1 text-slate-600 hover:text-teal-800 hover:underline transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" aria-hidden="true" />
+                    <span>Schedule CSV</span>
+                  </button>
+                </div>
               </div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-500">Remaining Balance</div>
-              <div className="mt-0.5 text-sm font-mono font-semibold text-slate-900 tabular-nums">
-                {formatCurrency(metrics.remainingBalance)}
-              </div>
+
+              {showInlineAmortization && (
+                <div className="mt-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-slate-600 tabular-nums">
+                      Accumulated interest through month {inputs.monthsOwned}:{' '}
+                      <strong className="font-mono text-teal-800">
+                        {formatCurrency(metrics.totalInterestPaid)}
+                      </strong>
+                    </span>
+
+                    <div
+                      role="group"
+                      aria-label="Inline amortization schedule scope"
+                      className="inline-flex items-center p-0.5 bg-slate-100 rounded-md"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setInlineScheduleScope('ownership')}
+                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          inlineScheduleScope === 'ownership'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Ownership ({inputs.monthsOwned} mos)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInlineScheduleScope('yearly')}
+                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          inlineScheduleScope === 'yearly'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Full Loan (Yearly)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto border-y border-slate-200">
+                    {inlineScheduleScope === 'ownership' ? (
+                      ownershipMonths.length > 0 ? (
+                        <table className="w-full text-xs">
+                          <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-500">
+                            <tr>
+                              <th className="py-2 px-2.5 text-left font-medium">Mo</th>
+                              <th className="py-2 px-2.5 text-right font-medium">Payment</th>
+                              <th className="py-2 px-2.5 text-right font-medium">Principal</th>
+                              <th className="py-2 px-2.5 text-right font-medium">Interest</th>
+                              <th className="py-2 px-2.5 text-right font-medium">Accum. Interest</th>
+                              <th className="py-2 px-2.5 text-right font-medium">Balance</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                            {ownershipMonths.map((row) => (
+                              <tr
+                                key={row.month}
+                                className={`h-8 hover:bg-slate-50 ${
+                                  row.month === inputs.monthsOwned ? 'bg-teal-50/60 font-medium' : ''
+                                }`}
+                              >
+                                <td className="px-2.5 text-left text-slate-700">{row.month}</td>
+                                <td className="px-2.5 text-right text-slate-700">
+                                  {formatCurrency(row.scheduledPayment + row.extraPrincipal)}
+                                </td>
+                                <td className="px-2.5 text-right text-emerald-700">
+                                  {formatCurrency(row.principalPayment + row.extraPrincipal)}
+                                </td>
+                                <td className="px-2.5 text-right text-slate-700">
+                                  {formatCurrency(row.interestPayment)}
+                                </td>
+                                <td className="px-2.5 text-right text-teal-800 font-medium">
+                                  {formatCurrency(row.cumulativeInterest)}
+                                </td>
+                                <td className="px-2.5 text-right text-slate-900">
+                                  {formatCurrency(row.remainingBalance)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <div className="py-6 text-center text-xs text-slate-500">
+                          Set Monthly Payments Made above 0 to view month-by-month ownership amortization.
+                        </div>
+                      )
+                    ) : (
+                      <table className="w-full text-xs">
+                        <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-500">
+                          <tr>
+                            <th className="py-2 px-2.5 text-left font-medium">Year</th>
+                            <th className="py-2 px-2.5 text-right font-medium">Principal</th>
+                            <th className="py-2 px-2.5 text-right font-medium">Interest</th>
+                            <th className="py-2 px-2.5 text-right font-medium">Accum. Interest</th>
+                            <th className="py-2 px-2.5 text-right font-medium">End Balance</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                          {metrics.yearlyProjection.map((row) => {
+                            const isOwnedYear =
+                              inputs.monthsOwned > 0 &&
+                              row.year === Math.ceil(inputs.monthsOwned / 12);
+                            return (
+                              <tr
+                                key={row.year}
+                                className={`h-8 hover:bg-slate-50 ${
+                                  isOwnedYear ? 'bg-teal-50/60 font-medium' : ''
+                                }`}
+                              >
+                                <td className="px-2.5 text-left font-sans text-slate-800">
+                                  Yr {row.year}
+                                </td>
+                                <td className="px-2.5 text-right text-emerald-700">
+                                  {formatCurrency(row.principalPaid)}
+                                </td>
+                                <td className="px-2.5 text-right text-slate-700">
+                                  {formatCurrency(row.interestPaid)}
+                                </td>
+                                <td className="px-2.5 text-right text-teal-800 font-medium">
+                                  {formatCurrency(row.cumulativeInterest)}
+                                </td>
+                                <td className="px-2.5 text-right text-slate-900">
+                                  {formatCurrency(row.endingBalance)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -536,16 +765,92 @@ export function CalculatorForm({
         </div>
       </SectionPanel>
 
-      {/* 05. Selling Costs & Taxes */}
+      {/* 05. Selling Costs, Profit Target & Taxes */}
       <SectionPanel
         id="section-selling"
         stepNumber="05"
-        title="Selling Costs & Capital Gains Tax"
-        subtitle="Agent commissions, transfer taxes, staging, concessions, and IRS tax exclusion"
-        summaryLabel="Est. selling fees"
-        summaryValue={formatCurrency(metrics.fullBreakEvenDetails.totalSellingCosts)}
+        title="Selling Costs, Profit Margin & Taxes"
+        subtitle="Agent commissions, transfer taxes, target profit margin on investment, and capital gains"
+        summaryLabel={inputs.targetProfitMarginPercent > 0 ? 'Target profit' : 'Est. selling fees'}
+        summaryValue={
+          inputs.targetProfitMarginPercent > 0
+            ? `+${formatCurrency(metrics.targetProfitDollar)}`
+            : formatCurrency(metrics.fullBreakEvenDetails.totalSellingCosts)
+        }
       >
         <div className="pt-4 space-y-5">
+          {/* Target Profit Margin Block */}
+          <div className="pb-5 border-b border-slate-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="target-profit-margin"
+                className="text-sm font-medium text-slate-800"
+              >
+                Target Profit Margin (% of Total Investment)
+              </label>
+              <div className="flex items-center gap-1 text-xs">
+                {PROFIT_MARGIN_QUICK_OPTIONS.map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => onUpdate('targetProfitMarginPercent', pct)}
+                    className={`px-2 py-1 rounded-md font-mono transition-colors cursor-pointer whitespace-nowrap ${
+                      inputs.targetProfitMarginPercent === pct
+                        ? 'bg-teal-700 text-white font-medium'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+              <div className="relative flex items-center">
+                <input
+                  id="target-profit-margin"
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  max={200}
+                  step={0.5}
+                  value={Number.isFinite(inputs.targetProfitMarginPercent) ? inputs.targetProfitMarginPercent : 0}
+                  onChange={(e) => {
+                    const parsed = parseFloat(e.target.value);
+                    onUpdate(
+                      'targetProfitMarginPercent',
+                      Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(200, parsed))
+                    );
+                  }}
+                  className="w-full h-10 pl-3 pr-10 rounded-lg border border-slate-200 bg-white text-sm font-mono tabular-nums text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                />
+                <span className="pointer-events-none absolute right-3 text-xs font-mono text-slate-400">
+                  %
+                </span>
+              </div>
+
+              <div className="text-xs text-slate-600 leading-relaxed tabular-nums">
+                {inputs.targetProfitMarginPercent > 0 ? (
+                  <>
+                    Adds{' '}
+                    <strong className="font-mono text-emerald-700">
+                      +{formatCurrency(metrics.targetProfitDollar)}
+                    </strong>{' '}
+                    net profit on your {formatCurrency(metrics.totalCashInvestedFull)} investment
+                    {' '}→{' '}
+                    <strong className="font-mono text-slate-900">
+                      {formatCurrency(metrics.targetSalePrice)}
+                    </strong>{' '}
+                    sale price.
+                  </>
+                ) : (
+                  <>Set to 0% for pure break-even, or add a percentage return above total investment.</>
+                )}
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <NumberField
               id="listing-agent-pct"
@@ -556,8 +861,8 @@ export function CalculatorForm({
               max={10}
               step={0.25}
               helperText={`${formatCurrency(
-                metrics.fullBreakEvenPrice * (inputs.listingAgentPercent / 100)
-              )} at break-even`}
+                metrics.targetSalePrice * (inputs.listingAgentPercent / 100)
+              )} at ${inputs.targetProfitMarginPercent > 0 ? 'target price' : 'break-even'}`}
             />
 
             <NumberField
@@ -569,8 +874,8 @@ export function CalculatorForm({
               max={10}
               step={0.25}
               helperText={`${formatCurrency(
-                metrics.fullBreakEvenPrice * (inputs.buyerAgentPercent / 100)
-              )} at break-even`}
+                metrics.targetSalePrice * (inputs.buyerAgentPercent / 100)
+              )} at ${inputs.targetProfitMarginPercent > 0 ? 'target price' : 'break-even'}`}
             />
 
             <NumberField
@@ -582,7 +887,7 @@ export function CalculatorForm({
               max={10}
               step={0.25}
               helperText={`${formatCurrency(
-                metrics.fullBreakEvenDetails.sellerClosingPercentCost
+                metrics.targetSaleDetails.sellerClosingPercentCost
               )} (${formatPercent(metrics.totalSellingPercent, 2)} total % fees)`}
             />
 

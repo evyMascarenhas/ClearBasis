@@ -313,6 +313,9 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
   }
 
   const totalPIPaid = totalPrincipalPaid + totalInterestPaid;
+  const interestShareOfPIPercent = totalPIPaid > 0 ? (totalInterestPaid / totalPIPaid) * 100 : 0;
+  const sellingNetFactor = Math.max(0.05, 1 - totalSellingPercent / 100);
+  const interestImpactOnSalePrice = totalInterestPaid / sellingNetFactor;
 
   // Ownership carrying costs up to monthsOwned
   const yearsOwned = monthsOwned / 12;
@@ -336,10 +339,17 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
 
   const taxExclusionAmount = getTaxExclusion(inputs.taxStatus, monthsOwned);
 
+  const targetProfitMarginPercent = clampMin(inputs.targetProfitMarginPercent, 0);
+  const targetProfitDollar = totalCashInvestedFull * (targetProfitMarginPercent / 100);
+
   // Target net before selling costs & tax:
   // Must pay off remainingBalance AND return totalCashInvested (minus rentOffsetCredit)
   // Notice: remainingBalance + downPayment + totalPrincipalPaid == purchasePrice (when no custom override > loan)
   const fullTargetNet = clampMin(remainingBalance + totalCashInvestedFull - rentOffsetCredit, 0);
+  const profitTargetNet = clampMin(
+    remainingBalance + totalCashInvestedFull + targetProfitDollar - rentOffsetCredit,
+    0
+  );
   const capitalTargetNet = clampMin(remainingBalance + totalCashInvestedCapitalOnly, 0);
   const walkAwayTargetNet = clampMin(remainingBalance, 0);
 
@@ -351,6 +361,18 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     taxExclusion: taxExclusionAmount,
     capitalGainsTaxRate: inputs.capitalGainsTaxRate,
   });
+
+  const targetSalePrice =
+    targetProfitMarginPercent > 0
+      ? solveBreakEvenSalePrice({
+          targetNetRequired: profitTargetNet,
+          totalSellingPercent,
+          fixedSellingCosts,
+          adjustedTaxBasis,
+          taxExclusion: taxExclusionAmount,
+          capitalGainsTaxRate: inputs.capitalGainsTaxRate,
+        })
+      : fullBreakEvenPrice;
 
   const capitalBreakEvenPrice = solveBreakEvenSalePrice({
     targetNetRequired: capitalTargetNet,
@@ -388,6 +410,15 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     totalCashOutOfPocket: totalCashInvestedFull,
     rentOffsetCredit,
   });
+
+  const targetSaleDetails =
+    targetProfitMarginPercent > 0
+      ? evaluateSalePrice(targetSalePrice, {
+          ...evalShared,
+          totalCashOutOfPocket: totalCashInvestedFull,
+          rentOffsetCredit,
+        })
+      : fullBreakEvenDetails;
 
   const capitalBreakEvenDetails = evaluateSalePrice(capitalBreakEvenPrice, {
     ...evalShared,
@@ -484,6 +515,8 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     totalPIPaid,
     totalPrincipalPaid,
     totalInterestPaid,
+    interestShareOfPIPercent,
+    interestImpactOnSalePrice,
     remainingBalance,
     totalPmiPaid,
     pmiMonthsCharged: pmiMonthsChargedAtOwned,
@@ -503,6 +536,10 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     totalCashInvestedCapitalOnly,
     adjustedTaxBasis,
     taxExclusionAmount,
+    targetProfitMarginPercent,
+    targetProfitDollar,
+    targetSalePrice,
+    targetSaleDetails,
     fullBreakEvenPrice,
     fullBreakEvenDetails,
     capitalBreakEvenPrice,
@@ -553,6 +590,7 @@ export const DEFAULT_INPUTS: CalculatorInputs = {
   fixedSellingCosts: 4500,
   taxStatus: 'primary_married',
   capitalGainsTaxRate: 15,
+  targetProfitMarginPercent: 0,
 };
 
 export const PRESET_SCENARIOS: PresetScenario[] = [
@@ -600,6 +638,7 @@ export const PRESET_SCENARIOS: PresetScenario[] = [
       fixedSellingCosts: 3200,
       taxStatus: 'primary_single',
       capitalGainsTaxRate: 15,
+      targetProfitMarginPercent: 0,
     },
   },
   {
@@ -642,6 +681,7 @@ export const PRESET_SCENARIOS: PresetScenario[] = [
       fixedSellingCosts: 6500,
       taxStatus: 'primary_single',
       capitalGainsTaxRate: 22,
+      targetProfitMarginPercent: 15,
     },
   },
   {
@@ -682,6 +722,7 @@ export const PRESET_SCENARIOS: PresetScenario[] = [
       fixedSellingCosts: 7500,
       taxStatus: 'investment',
       capitalGainsTaxRate: 15,
+      targetProfitMarginPercent: 10,
     },
   },
 ];
@@ -731,9 +772,19 @@ export function generateCsvReport(inputs: CalculatorInputs, metrics: BreakEvenMe
     ['ClearBasis Home Sale Break-Even Summary'],
     ['Generated', new Date().toISOString().slice(0, 10)],
     [],
-    ['KEY BREAK-EVEN THRESHOLDS', 'Sale Price ($)', 'Appreciation vs Purchase (%)'],
+    ['KEY SALE PRICE THRESHOLDS', 'Sale Price ($)', 'Appreciation vs Purchase (%)'],
+    ...(metrics.targetProfitMarginPercent > 0
+      ? [
+          [
+            `Target Sale Price (+${metrics.targetProfitMarginPercent.toFixed(1)}% Profit Margin)`,
+            Math.round(metrics.targetSalePrice),
+            metrics.targetSaleDetails.appreciationPercent.toFixed(2) + '%',
+          ],
+          ['Target Net Profit ($)', Math.round(metrics.targetProfitDollar), ''],
+        ]
+      : []),
     [
-      'Full Break-Even (All Included Costs)',
+      'Full Break-Even (0% Profit · All Included Costs)',
       Math.round(metrics.fullBreakEvenPrice),
       metrics.fullBreakEvenDetails.appreciationPercent.toFixed(2) + '%',
     ],
@@ -801,3 +852,42 @@ export function generateCsvReport(inputs: CalculatorInputs, metrics: BreakEvenMe
     )
     .join('\n');
 }
+
+export function generateAmortizationCsv(inputs: CalculatorInputs, metrics: BreakEvenMetrics): string {
+  const rows: (string | number)[][] = [
+    ['ClearBasis Mortgage Amortization Schedule'],
+    ['Original Loan Amount', Math.round(metrics.loanAmount)],
+    ['Interest Rate (APR %)', inputs.interestRate + '%'],
+    ['Loan Term (Years)', inputs.loanTermYears],
+    ['Months Owned', inputs.monthsOwned],
+    ['Accumulated Interest Over Ownership', Math.round(metrics.totalInterestPaid)],
+    [],
+    [
+      'Month',
+      'Year',
+      'Scheduled Payment ($)',
+      'Principal ($)',
+      'Extra Principal ($)',
+      'Interest ($)',
+      'PMI ($)',
+      'Cumulative Principal ($)',
+      'Accumulated Interest ($)',
+      'Remaining Balance ($)',
+    ],
+    ...metrics.monthlySchedule.map((m) => [
+      m.month,
+      m.year,
+      m.scheduledPayment.toFixed(2),
+      m.principalPayment.toFixed(2),
+      m.extraPrincipal.toFixed(2),
+      m.interestPayment.toFixed(2),
+      m.pmiPayment.toFixed(2),
+      m.cumulativePrincipal.toFixed(2),
+      m.cumulativeInterest.toFixed(2),
+      m.remainingBalance.toFixed(2),
+    ]),
+  ];
+
+  return rows.map((r) => r.join(',')).join('\n');
+}
+

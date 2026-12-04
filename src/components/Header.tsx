@@ -9,6 +9,7 @@ interface HeaderProps {
 
 const NAV_ITEMS: { id: ActiveView; label: string }[] = [
   { id: 'calculator', label: 'Calculator' },
+  { id: 'market', label: 'Market Comps' },
   { id: 'breakdown', label: 'Cost Breakdown' },
   { id: 'amortization', label: 'Amortization' },
   { id: 'scenarios', label: 'Price Scenarios' },

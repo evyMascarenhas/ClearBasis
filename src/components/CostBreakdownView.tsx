@@ -15,7 +15,9 @@ export function CostBreakdownView({
   onNavigateView,
 }: CostBreakdownViewProps) {
   const [perspective, setPerspective] = useState<'cashflow' | 'economic'>('cashflow');
-  const d = metrics.fullBreakEvenDetails;
+  const hasProfitTarget = metrics.targetProfitMarginPercent > 0;
+  const activeSalePrice = hasProfitTarget ? metrics.targetSalePrice : metrics.fullBreakEvenPrice;
+  const d = hasProfitTarget ? metrics.targetSaleDetails : metrics.fullBreakEvenDetails;
 
   const costShareRows = [
     {
@@ -66,6 +68,16 @@ export function CostBreakdownView({
           },
         ]
       : []),
+    ...(hasProfitTarget
+      ? [
+          {
+            label: `Target Profit Margin (+${formatPercent(metrics.targetProfitMarginPercent, 1)})`,
+            sub: `${formatPercent(metrics.targetProfitMarginPercent, 1)} return on ${formatCurrency(metrics.totalCashInvestedFull)} total investment`,
+            amount: metrics.targetProfitDollar,
+            color: 'bg-emerald-600',
+          },
+        ]
+      : []),
   ];
 
   const totalGrossComponents = costShareRows.reduce((s, r) => s + r.amount, 0) || 1;
@@ -89,9 +101,11 @@ export function CostBreakdownView({
           <p className="text-sm text-slate-600 mt-1">
             Line-by-line reconciliation proving how selling at{' '}
             <span className="font-mono font-semibold text-slate-900 tabular-nums">
-              {formatCurrency(metrics.fullBreakEvenPrice)}
+              {formatCurrency(activeSalePrice)}
             </span>{' '}
-            returns every dollar invested without double-counting principal.
+            {hasProfitTarget
+              ? `recovers your full investment plus ${formatCurrency(metrics.targetProfitDollar)} (${formatPercent(metrics.targetProfitMarginPercent, 1)}) net profit.`
+              : 'returns every dollar invested without double-counting principal.'}
           </p>
         </div>
 
@@ -228,7 +242,7 @@ export function CostBreakdownView({
               {/* Part B: Closing Table Settlement */}
               <div className="p-6">
                 <h2 className="text-base font-semibold text-slate-900">
-                  02. Settlement at Closing (Break-Even Sale)
+                  02. Settlement at Closing ({hasProfitTarget ? `+${formatPercent(metrics.targetProfitMarginPercent, 1)} Target Sale` : 'Break-Even Sale'})
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Deductions taken from gross sale price on closing day
@@ -237,9 +251,11 @@ export function CostBreakdownView({
                 <table className="w-full mt-4 text-sm">
                   <tbody className="divide-y divide-slate-100">
                     <tr className="h-10 font-semibold">
-                      <td className="text-slate-900">Gross Break-Even Sale Price</td>
+                      <td className="text-slate-900">
+                        {hasProfitTarget ? 'Target Sale Price' : 'Gross Break-Even Sale Price'}
+                      </td>
                       <td className="text-right font-mono tabular-nums text-teal-800">
-                        {formatCurrency(metrics.fullBreakEvenPrice)}
+                        {formatCurrency(activeSalePrice)}
                       </td>
                     </tr>
                     <tr className="h-10">
@@ -361,10 +377,22 @@ export function CostBreakdownView({
                       </td>
                     </tr>
                   )}
+                  {hasProfitTarget && (
+                    <tr className="h-10">
+                      <td className="text-emerald-700 font-medium">
+                        + Target Profit Margin ({formatPercent(metrics.targetProfitMarginPercent, 1)} on investment)
+                      </td>
+                      <td className="text-right font-mono tabular-nums text-emerald-700 font-medium">
+                        +{formatCurrency(metrics.targetProfitDollar)}
+                      </td>
+                    </tr>
+                  )}
                   <tr className="h-12 font-semibold bg-slate-50">
-                    <td className="text-slate-900 pl-2">Minimum Break-Even Sale Price</td>
+                    <td className="text-slate-900 pl-2">
+                      {hasProfitTarget ? 'Target Final Sale Price' : 'Minimum Break-Even Sale Price'}
+                    </td>
                     <td className="text-right font-mono tabular-nums text-teal-800 text-base pr-2">
-                      {formatCurrency(metrics.fullBreakEvenPrice)}
+                      {formatCurrency(activeSalePrice)}
                     </td>
                   </tr>
                 </tbody>
