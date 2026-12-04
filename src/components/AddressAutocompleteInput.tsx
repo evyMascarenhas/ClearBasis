@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, MapPin } from 'lucide-react';
 import { useMapsLibrary } from '@vis.gl/react-google-maps';
 import { isMapsQuotaError, useAutocompleteSuggestions } from '../hooks/useAutocompleteSuggestions';
+import { useLocale } from '../i18n/LocaleContext';
 
 export interface AddressAutocompleteInputProps {
   id?: string;
@@ -23,6 +24,7 @@ function PlacesBackedAddressInput({
   ariaLabel,
   size = 'default',
 }: Omit<AddressAutocompleteInputProps, 'mapsEnabled'>) {
+  const { locale, t } = useLocale();
   const placesLib = useMapsLibrary('places');
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -33,7 +35,8 @@ function PlacesBackedAddressInput({
 
   const { suggestions, isLoading, error, retry, resetSession } = useAutocompleteSuggestions(
     value,
-    isOpen && hasUserTyped
+    isOpen && hasUserTyped,
+    locale
   );
 
   // Close dropdown on click outside
@@ -182,13 +185,13 @@ function PlacesBackedAddressInput({
         >
           {error ? (
             <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-slate-600">
-              <span>Address suggestions unavailable.</span>
+              <span>{t.autocomplete.unavailable}</span>
               <button
                 type="button"
                 onClick={retry}
                 className="font-medium text-teal-700 hover:underline cursor-pointer shrink-0"
               >
-                Retry
+                {t.autocomplete.retry}
               </button>
             </div>
           ) : (
@@ -235,7 +238,7 @@ function PlacesBackedAddressInput({
           {/* Required Google attribution for custom Places Autocomplete dropdown */}
           <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end">
             <span className="text-[10px] font-medium text-slate-400 tracking-tight">
-              Powered by Google
+              {t.autocomplete.poweredByGoogle}
             </span>
           </div>
         </div>

@@ -1,0 +1,394 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidLocale(loc) {
+      return loc is string && loc.size() == 2 && (loc == 'en' || loc == 'fr');
+    }
+
+    function isValidInputMode(mode) {
+      return mode is string && mode.size() >= 6 && mode.size() <= 7 && (mode == 'percent' || mode == 'dollar');
+    }
+
+    function parentUserExistsAndMatches(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // --- Entity Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'locale', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'locale', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        isValidLocale(data.locale) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceInputs(inp) {
+      return inp is map &&
+        inp.keys().hasAll([
+          'purchasePrice',
+          'downPaymentMode',
+          'downPaymentValue',
+          'includeCmhcInsurance',
+          'buyerClosingMode',
+          'buyerClosingValue',
+          'interestRate',
+          'loanTermYears',
+          'monthsOwned',
+          'extraMonthlyPrincipal',
+          'lumpSumPrincipal',
+          'useCustomBalanceOverride',
+          'customRemainingBalance',
+          'improvements',
+          'includeCarryingCosts',
+          'propertyTaxMode',
+          'propertyTaxValue',
+          'annualInsurance',
+          'monthlyCondoFees',
+          'maintenanceMode',
+          'maintenanceValue',
+          'monthlyOtherCarrying',
+          'includeRentOffset',
+          'monthlyEquivalentRent',
+          'listingAgentPercent',
+          'buyerAgentPercent',
+          'sellerClosingPercent',
+          'fixedSellingCosts',
+          'taxStatus',
+          'marginalTaxRate',
+          'targetProfitMarginPercent'
+        ]) &&
+        inp.keys().hasOnly([
+          'purchasePrice',
+          'downPaymentMode',
+          'downPaymentValue',
+          'includeCmhcInsurance',
+          'buyerClosingMode',
+          'buyerClosingValue',
+          'interestRate',
+          'loanTermYears',
+          'monthsOwned',
+          'extraMonthlyPrincipal',
+          'lumpSumPrincipal',
+          'useCustomBalanceOverride',
+          'customRemainingBalance',
+          'improvements',
+          'includeCarryingCosts',
+          'propertyTaxMode',
+          'propertyTaxValue',
+          'annualInsurance',
+          'monthlyCondoFees',
+          'maintenanceMode',
+          'maintenanceValue',
+          'monthlyOtherCarrying',
+          'includeRentOffset',
+          'monthlyEquivalentRent',
+          'listingAgentPercent',
+          'buyerAgentPercent',
+          'sellerClosingPercent',
+          'fixedSellingCosts',
+          'taxStatus',
+          'marginalTaxRate',
+          'targetProfitMarginPercent'
+        ]) &&
+        inp.purchasePrice is number && inp.purchasePrice >= 0 && inp.purchasePrice <= 100000000 &&
+        isValidInputMode(inp.downPaymentMode) &&
+        inp.downPaymentValue is number && inp.downPaymentValue >= 0 && inp.downPaymentValue <= 100000000 &&
+        inp.includeCmhcInsurance is bool &&
+        isValidInputMode(inp.buyerClosingMode) &&
+        inp.buyerClosingValue is number && inp.buyerClosingValue >= 0 && inp.buyerClosingValue <= 100000000 &&
+        inp.interestRate is number && inp.interestRate >= 0 && inp.interestRate <= 30 &&
+        inp.loanTermYears is number && inp.loanTermYears >= 1 && inp.loanTermYears <= 50 &&
+        inp.monthsOwned is number && inp.monthsOwned >= 0 && inp.monthsOwned <= 600 &&
+        inp.extraMonthlyPrincipal is number && inp.extraMonthlyPrincipal >= 0 && inp.extraMonthlyPrincipal <= 1000000 &&
+        inp.lumpSumPrincipal is number && inp.lumpSumPrincipal >= 0 && inp.lumpSumPrincipal <= 100000000 &&
+        inp.useCustomBalanceOverride is bool &&
+        inp.customRemainingBalance is number && inp.customRemainingBalance >= 0 && inp.customRemainingBalance <= 100000000 &&
+        inp.improvements is list && inp.improvements.size() <= 40 &&
+        (inp.improvements.size() == 0 || inp.improvements[0] is map) &&
+        inp.includeCarryingCosts is bool &&
+        isValidInputMode(inp.propertyTaxMode) &&
+        inp.propertyTaxValue is number && inp.propertyTaxValue >= 0 && inp.propertyTaxValue <= 1000000 &&
+        inp.annualInsurance is number && inp.annualInsurance >= 0 && inp.annualInsurance <= 1000000 &&
+        inp.monthlyCondoFees is number && inp.monthlyCondoFees >= 0 && inp.monthlyCondoFees <= 100000 &&
+        isValidInputMode(inp.maintenanceMode) &&
+        inp.maintenanceValue is number && inp.maintenanceValue >= 0 && inp.maintenanceValue <= 1000000 &&
+        inp.monthlyOtherCarrying is number && inp.monthlyOtherCarrying >= 0 && inp.monthlyOtherCarrying <= 100000 &&
+        inp.includeRentOffset is bool &&
+        inp.monthlyEquivalentRent is number && inp.monthlyEquivalentRent >= 0 && inp.monthlyEquivalentRent <= 100000 &&
+        inp.listingAgentPercent is number && inp.listingAgentPercent >= 0 && inp.listingAgentPercent <= 20 &&
+        inp.buyerAgentPercent is number && inp.buyerAgentPercent >= 0 && inp.buyerAgentPercent <= 20 &&
+        inp.sellerClosingPercent is number && inp.sellerClosingPercent >= 0 && inp.sellerClosingPercent <= 20 &&
+        inp.fixedSellingCosts is number && inp.fixedSellingCosts >= 0 && inp.fixedSellingCosts <= 10000000 &&
+        inp.taxStatus is string && inp.taxStatus.size() >= 10 && inp.taxStatus.size() <= 20 &&
+        (inp.taxStatus == 'principal_residence' || inp.taxStatus == 'investment') &&
+        inp.marginalTaxRate is number && inp.marginalTaxRate >= 0 && inp.marginalTaxRate <= 65 &&
+        inp.targetProfitMarginPercent is number && inp.targetProfitMarginPercent >= 0 && inp.targetProfitMarginPercent <= 500;
+    }
+
+    function isValidPropertyProfile(prof) {
+      return prof is map &&
+        prof.keys().hasAll(['address', 'propertyType', 'bedrooms', 'bathrooms', 'sqft', 'manualRealisticPrice']) &&
+        prof.keys().hasOnly(['address', 'propertyType', 'bedrooms', 'bathrooms', 'sqft', 'manualRealisticPrice']) &&
+        prof.address is string && prof.address.size() <= 220 &&
+        prof.propertyType is string && prof.propertyType.size() >= 5 && prof.propertyType.size() <= 20 &&
+        (prof.propertyType == 'single_family' || prof.propertyType == 'condo_townhome' || prof.propertyType == 'multi_family' || prof.propertyType == 'other') &&
+        prof.bedrooms is number && prof.bedrooms >= 0 && prof.bedrooms <= 50 &&
+        prof.bathrooms is number && prof.bathrooms >= 0 && prof.bathrooms <= 50 &&
+        prof.sqft is number && prof.sqft >= 0 && prof.sqft <= 100000 &&
+        (prof.manualRealisticPrice == null || (prof.manualRealisticPrice is number && prof.manualRealisticPrice >= 0 && prof.manualRealisticPrice <= 100000000));
+    }
+
+    function isValidWorkspace(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'title',
+          'address',
+          'locale',
+          'inputs',
+          'propertyProfile',
+          'fullBreakEvenPrice',
+          'targetSalePrice',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'title',
+          'address',
+          'locale',
+          'inputs',
+          'propertyProfile',
+          'fullBreakEvenPrice',
+          'targetSalePrice',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.address is string && data.address.size() <= 220 &&
+        isValidLocale(data.locale) &&
+        isValidWorkspaceInputs(data.inputs) &&
+        isValidPropertyProfile(data.propertyProfile) &&
+        data.fullBreakEvenPrice is number && data.fullBreakEvenPrice >= 0 && data.fullBreakEvenPrice <= 200000000 &&
+        data.targetSalePrice is number && data.targetSalePrice >= 0 && data.targetSalePrice <= 500000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDocStatus(status) {
+      return status is string &&
+        status.size() >= 7 && status.size() <= 14 &&
+        (status == 'pending_review' || status == 'applied' || status == 'archived');
+    }
+
+    function isValidParsedDocument(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'fileNames',
+          'documentSummary',
+          'locale',
+          'extractedFields',
+          'extractedImprovements',
+          'appliedFieldCount',
+          'appliedImprovementCount',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'fileNames',
+          'documentSummary',
+          'locale',
+          'extractedFields',
+          'extractedImprovements',
+          'appliedFieldCount',
+          'appliedImprovementCount',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.fileNames is list &&
+        data.fileNames.size() >= 1 && data.fileNames.size() <= 5 &&
+        data.fileNames[0] is string && data.fileNames[0].size() >= 1 && data.fileNames[0].size() <= 180 &&
+        data.documentSummary is string && data.documentSummary.size() >= 1 && data.documentSummary.size() <= 1200 &&
+        isValidLocale(data.locale) &&
+        data.extractedFields is list && data.extractedFields.size() <= 25 &&
+        (data.extractedFields.size() == 0 || data.extractedFields[0] is map) &&
+        data.extractedImprovements is list && data.extractedImprovements.size() <= 30 &&
+        (data.extractedImprovements.size() == 0 || data.extractedImprovements[0] is map) &&
+        data.appliedFieldCount is number && data.appliedFieldCount >= 0 && data.appliedFieldCount <= 25 &&
+        data.appliedImprovementCount is number && data.appliedImprovementCount >= 0 && data.appliedImprovementCount <= 30 &&
+        isValidDocStatus(data.status) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. User root anchor document (strictly owner-only, no collection listing)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['locale', 'updatedAt']);
+
+      allow delete: if false;
+
+      // 2. Saved Calculator Workspaces
+      match /workspaces/{workspaceId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(workspaceId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(workspaceId) &&
+          isValidWorkspace(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentUserExistsAndMatches(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(workspaceId) &&
+          isValidWorkspace(incoming(), userId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          parentUserExistsAndMatches(userId) &&
+          (
+            // Action: Rename workspace
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']) ||
+            // Action: Save updated calculation snapshot
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'address',
+              'locale',
+              'inputs',
+              'propertyProfile',
+              'fullBreakEvenPrice',
+              'targetSalePrice',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(workspaceId) &&
+          existing().ownerId == request.auth.uid;
+      }
+
+      // 3. Saved Parse-and-Discard Document Summaries
+      match /documents/{docId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isValidParsedDocument(incoming(), userId) &&
+          (incoming().status == 'pending_review' || incoming().status == 'applied') &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentUserExistsAndMatches(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isValidParsedDocument(incoming(), userId) &&
+          existing().ownerId == request.auth.uid &&
+          existing().status != 'archived' &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          parentUserExistsAndMatches(userId) &&
+          (
+            // Action: Mark parsed values as applied to calculator
+            (
+              incoming().status == 'applied' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'appliedFieldCount',
+                'appliedImprovementCount',
+                'updatedAt'
+              ])
+            ) ||
+            // Action: Archive document summary (terminal state)
+            (
+              incoming().status == 'archived' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

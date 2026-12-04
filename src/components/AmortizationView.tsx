@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { ArrowLeft, Download } from 'lucide-react';
+import { useLocale } from '../i18n/LocaleContext';
+import { interpolate } from '../i18n/translations';
 import { ActiveView, BreakEvenMetrics, CalculatorInputs } from '../types/calculator';
 import { formatCurrency, formatMonthsAsDuration, formatPercent } from '../utils/calculations';
 
@@ -16,6 +18,11 @@ export function AmortizationView({
   onNavigateView,
   onExportAmortizationCsv,
 }: AmortizationViewProps) {
+  const { locale, t } = useLocale();
+  const fmt = (val: number, sign = false) => formatCurrency(val, sign, locale);
+  const fmtPct = (val: number, dec = 1, sign = false) => formatPercent(val, dec, sign, locale);
+  const fmtDur = (months: number) => formatMonthsAsDuration(months, locale);
+
   const [granularity, setGranularity] = useState<'ownership' | 'yearly' | 'monthly'>('ownership');
   const [selectedYearFilter, setSelectedYearFilter] = useState<number>(
     Math.max(1, Math.ceil(Math.max(1, inputs.monthsOwned) / 12))
@@ -25,7 +32,6 @@ export function AmortizationView({
   const principalPaydownPercent =
     metrics.loanAmount > 0 ? (metrics.totalPrincipalPaid / metrics.loanAmount) * 100 : 0;
 
-  // Limit chart to first 15 years or up to owned years + 3 (clean readable horizon)
   const currentYear = Math.max(1, Math.ceil(inputs.monthsOwned / 12));
   const chartMaxYears = Math.min(
     metrics.yearlyProjection.length,
@@ -33,7 +39,6 @@ export function AmortizationView({
   );
   const chartRows = metrics.yearlyProjection.slice(0, chartMaxYears);
 
-  // SVG Chart geometry
   const svgW = 860;
   const svgH = 300;
   const padL = 78;
@@ -45,7 +50,9 @@ export function AmortizationView({
 
   const maxY = Math.max(
     metrics.purchasePrice * 1.15,
-    ...chartRows.map((r) => Math.max(r.breakEvenAtYearEnd, r.capitalBreakEvenAtYearEnd, r.endingBalance)),
+    ...chartRows.map((r) =>
+      Math.max(r.breakEvenAtYearEnd, r.capitalBreakEvenAtYearEnd, r.endingBalance)
+    ),
     100000
   );
 
@@ -62,7 +69,7 @@ export function AmortizationView({
   const capitalPath = buildPath((r) => r.capitalBreakEvenAtYearEnd);
   const balancePath = buildPath((r) => r.endingBalance);
 
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => maxY * t);
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((tVal) => maxY * tVal);
   const ownedMarkerIdx = Math.min(
     chartRows.length - 1,
     Math.max(0, inputs.monthsOwned / 12 - 1)
@@ -77,9 +84,7 @@ export function AmortizationView({
       ? chartRows[hoveredYearIndex]
       : null;
 
-  const filteredMonths = metrics.monthlySchedule.filter(
-    (m) => m.year === selectedYearFilter
-  );
+  const filteredMonths = metrics.monthlySchedule.filter((m) => m.year === selectedYearFilter);
 
   return (
     <div className="space-y-8">
@@ -91,15 +96,12 @@ export function AmortizationView({
             className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-800 hover:underline mb-2 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-            Back to Calculator
+            {t.amortization.backToCalc}
           </button>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-            Amortization &amp; Break-Even Trajectory
+            {t.amortization.title}
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Watch how mortgage payoff, cumulative interest, and required break-even sale price shift
-            over time.
-          </p>
+          <p className="text-sm text-slate-600 mt-1">{t.amortization.subtitle}</p>
         </div>
 
         <button
@@ -108,49 +110,58 @@ export function AmortizationView({
           className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
         >
           <Download className="w-3.5 h-3.5" aria-hidden="true" />
-          Download Schedule CSV
+          {t.amortization.downloadCsv}
         </button>
       </div>
 
       {/* Accumulated Interest & Ownership Amortization Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 bg-white border border-slate-200 rounded-xl px-6 py-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100">
         <div className="pt-1 sm:pt-0 sm:pr-4">
-          <div className="text-xs text-slate-500">Accumulated Interest Paid</div>
+          <div className="text-xs text-slate-500">{t.amortization.accumInterestPaid}</div>
           <div className="mt-1 text-lg font-mono font-semibold text-teal-800 tabular-nums">
-            {formatCurrency(metrics.totalInterestPaid)}
+            {fmt(metrics.totalInterestPaid)}
           </div>
           <div className="text-xs text-slate-500 tabular-nums">
-            {formatPercent(metrics.interestShareOfPIPercent, 1)} of {formatCurrency(metrics.totalPIPaid)} P&amp;I paid
+            {interpolate(t.amortization.ofPIPaid, {
+              pct: fmtPct(metrics.interestShareOfPIPercent, 1),
+              total: fmt(metrics.totalPIPaid),
+            })}
           </div>
         </div>
 
         <div className="pt-1 sm:pt-0 sm:px-4">
-          <div className="text-xs text-slate-500">Cumulative Principal Paid</div>
+          <div className="text-xs text-slate-500">{t.amortization.cumPrincipalPaid}</div>
           <div className="mt-1 text-lg font-mono font-semibold text-emerald-700 tabular-nums">
-            {formatCurrency(metrics.totalPrincipalPaid)}
+            {fmt(metrics.totalPrincipalPaid)}
           </div>
           <div className="text-xs text-slate-500 tabular-nums">
-            {formatPercent(principalPaydownPercent, 1)} of {formatCurrency(metrics.loanAmount)} loan
+            {interpolate(t.amortization.ofLoanAmount, {
+              pct: fmtPct(principalPaydownPercent, 1),
+              loan: fmt(metrics.loanAmount),
+            })}
           </div>
         </div>
 
         <div className="pt-2 sm:pt-0 sm:px-4">
-          <div className="text-xs text-slate-500">Remaining Loan Balance</div>
+          <div className="text-xs text-slate-500">{t.amortization.remainingBalance}</div>
           <div className="mt-1 text-lg font-mono font-semibold text-slate-900 tabular-nums">
-            {formatCurrency(metrics.remainingBalance)}
+            {fmt(metrics.remainingBalance)}
           </div>
           <div className="text-xs text-slate-500 tabular-nums">
-            After {formatMonthsAsDuration(inputs.monthsOwned)} ({inputs.monthsOwned} payments)
+            {interpolate(t.amortization.afterPayments, {
+              duration: fmtDur(inputs.monthsOwned),
+              count: inputs.monthsOwned,
+            })}
           </div>
         </div>
 
         <div className="pt-2 sm:pt-0 sm:pl-4">
-          <div className="text-xs text-slate-500">Interest Impact on Break-Even</div>
+          <div className="text-xs text-slate-500">{t.amortization.interestImpact}</div>
           <div className="mt-1 text-lg font-mono font-semibold text-slate-900 tabular-nums">
-            +{formatCurrency(metrics.interestImpactOnSalePrice)}
+            +{fmt(metrics.interestImpactOnSalePrice)}
           </div>
           <div className="text-xs text-slate-500 tabular-nums">
-            Sale price lift needed to recover interest
+            {t.amortization.interestImpactSub}
           </div>
         </div>
       </div>
@@ -160,62 +171,65 @@ export function AmortizationView({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Break-Even Price vs. Remaining Loan Balance (Years 1–{chartRows.length})
+              {interpolate(t.amortization.chartTitle, { years: chartRows.length })}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Hover over any year to inspect exact break-even thresholds and loan balance
-            </p>
+            <p className="text-xs text-slate-500 mt-0.5">{t.amortization.chartSub}</p>
           </div>
 
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-slate-600">
             <div className="flex items-center gap-1.5">
               <span className="w-3 h-0.5 bg-teal-700 inline-block" aria-hidden="true" />
-              <span>Full Break-Even</span>
+              <span>{t.amortization.legendFull}</span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-3 h-0.5 bg-amber-500 inline-block" aria-hidden="true" />
-              <span>Capital Break-Even</span>
+              <span>{t.amortization.legendCapital}</span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-3 h-0.5 bg-slate-500 inline-block" aria-hidden="true" />
-              <span>Remaining Balance</span>
+              <span>{t.amortization.legendBalance}</span>
             </div>
           </div>
         </div>
 
-        {/* Hover Readout Strip (fixed height so zero layout shift) */}
+        {/* Hover Readout Strip */}
         <div className="min-h-8 flex flex-wrap items-center gap-x-6 gap-y-1 text-xs border-y border-slate-100 py-2 tabular-nums">
           {activeHover ? (
             <>
-              <span className="font-semibold text-slate-900">Year {activeHover.year}</span>
+              <span className="font-semibold text-slate-900">
+                {interpolate(t.amortization.yearLabel, { year: activeHover.year })}
+              </span>
               <span className="text-slate-600">
-                Full Break-Even:{' '}
+                {t.amortization.legendFull}:{' '}
                 <strong className="font-mono text-teal-800">
-                  {formatCurrency(activeHover.breakEvenAtYearEnd)}
+                  {fmt(activeHover.breakEvenAtYearEnd)}
                 </strong>
               </span>
               <span className="text-slate-600">
-                Capital Break-Even:{' '}
+                {t.amortization.legendCapital}:{' '}
                 <strong className="font-mono text-amber-700">
-                  {formatCurrency(activeHover.capitalBreakEvenAtYearEnd)}
+                  {fmt(activeHover.capitalBreakEvenAtYearEnd)}
                 </strong>
               </span>
               <span className="text-slate-600">
-                Loan Balance:{' '}
+                {t.amortization.loanBalanceLabel}{' '}
                 <strong className="font-mono text-slate-900">
-                  {formatCurrency(activeHover.endingBalance)}
+                  {fmt(activeHover.endingBalance)}
                 </strong>
               </span>
               <span className="text-slate-600">
-                Cumulative Interest:{' '}
+                {t.amortization.cumInterestLabel}{' '}
                 <strong className="font-mono text-slate-700">
-                  {formatCurrency(activeHover.cumulativeInterest)}
+                  {fmt(activeHover.cumulativeInterest)}
                 </strong>
               </span>
             </>
           ) : (
             <span className="text-slate-500">
-              Original purchase price: <strong className="font-mono text-slate-800">{formatCurrency(metrics.purchasePrice)}</strong> · Dashed vertical line marks your selected ownership duration ({formatMonthsAsDuration(inputs.monthsOwned)}).
+              {interpolate(t.amortization.chartIdleHint, {
+                price: fmt(metrics.purchasePrice),
+                duration: fmtDur(inputs.monthsOwned),
+              })}
             </span>
           )}
         </div>
@@ -225,12 +239,13 @@ export function AmortizationView({
             viewBox={`0 0 ${svgW} ${svgH}`}
             className="w-full min-w-[600px] h-auto select-none"
             role="img"
-            aria-label="Line chart of break-even sale price and remaining mortgage balance over time"
+            aria-label={t.amortization.chartAria}
             onMouseLeave={() => setHoveredYearIndex(null)}
           >
-            {/* Horizontal grid lines & Y axis */}
             {yTicks.map((val, idx) => {
               const y = yScale(val);
+              const kLabel =
+                locale === 'fr' ? `${Math.round(val / 1000)} k$` : `$${Math.round(val / 1000)}k`;
               return (
                 <g key={idx}>
                   <line
@@ -247,13 +262,12 @@ export function AmortizationView({
                     textAnchor="end"
                     className="fill-slate-400 text-[11px] font-mono"
                   >
-                    ${Math.round(val / 1000)}k
+                    {kLabel}
                   </text>
                 </g>
               );
             })}
 
-            {/* Purchase price baseline */}
             <line
               x1={padL}
               y1={yScale(metrics.purchasePrice)}
@@ -264,7 +278,6 @@ export function AmortizationView({
               strokeDasharray="4 4"
             />
 
-            {/* Current ownership duration vertical line */}
             {inputs.monthsOwned > 0 && (
               <line
                 x1={ownedMarkerX}
@@ -278,12 +291,10 @@ export function AmortizationView({
               />
             )}
 
-            {/* Curves */}
             <path d={balancePath} fill="none" stroke="#64748b" strokeWidth={2} />
             <path d={capitalPath} fill="none" stroke="#d97706" strokeWidth={2} />
             <path d={fullPath} fill="none" stroke="#0f766e" strokeWidth={2.5} />
 
-            {/* Interactive hover hit zones and points */}
             {chartRows.map((row, idx) => {
               const cx = xScale(idx);
               const isHovered = hoveredYearIndex === idx;
@@ -300,13 +311,33 @@ export function AmortizationView({
                         stroke="#94a3b8"
                         strokeWidth={1}
                       />
-                      <circle cx={cx} cy={yScale(row.breakEvenAtYearEnd)} r={4.5} fill="#0f766e" stroke="#fff" strokeWidth={2} />
-                      <circle cx={cx} cy={yScale(row.capitalBreakEvenAtYearEnd)} r={4} fill="#d97706" stroke="#fff" strokeWidth={1.5} />
-                      <circle cx={cx} cy={yScale(row.endingBalance)} r={4} fill="#64748b" stroke="#fff" strokeWidth={1.5} />
+                      <circle
+                        cx={cx}
+                        cy={yScale(row.breakEvenAtYearEnd)}
+                        r={4.5}
+                        fill="#0f766e"
+                        stroke="#fff"
+                        strokeWidth={2}
+                      />
+                      <circle
+                        cx={cx}
+                        cy={yScale(row.capitalBreakEvenAtYearEnd)}
+                        r={4}
+                        fill="#d97706"
+                        stroke="#fff"
+                        strokeWidth={1.5}
+                      />
+                      <circle
+                        cx={cx}
+                        cy={yScale(row.endingBalance)}
+                        r={4}
+                        fill="#64748b"
+                        stroke="#fff"
+                        strokeWidth={1.5}
+                      />
                     </>
                   )}
 
-                  {/* X-axis tick label */}
                   {(chartRows.length <= 15 || idx % 2 === 0 || idx === chartRows.length - 1) && (
                     <text
                       x={cx}
@@ -314,7 +345,7 @@ export function AmortizationView({
                       textAnchor="middle"
                       className="fill-slate-500 text-[11px] font-mono"
                     >
-                      Yr {row.year}
+                      {t.form.yrPrefix} {row.year}
                     </text>
                   )}
 
@@ -338,19 +369,17 @@ export function AmortizationView({
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <h2 className="text-base font-semibold text-slate-900">
-              Amortization &amp; Payoff Schedule
-            </h2>
+            <h2 className="text-base font-semibold text-slate-900">{t.amortization.tableTitle}</h2>
             {granularity === 'monthly' && (
               <select
-                aria-label="Filter schedule by year"
+                aria-label={t.amortization.filterYearAria}
                 value={selectedYearFilter}
                 onChange={(e) => setSelectedYearFilter(Number(e.target.value))}
                 className="h-8 px-2.5 text-xs font-mono text-slate-700 bg-slate-50 border border-slate-200 rounded-md focus:border-teal-700 focus:outline-none"
               >
                 {metrics.yearlyProjection.map((yr) => (
                   <option key={yr.year} value={yr.year}>
-                    Year {yr.year}
+                    {interpolate(t.amortization.yearLabel, { year: yr.year })}
                   </option>
                 ))}
               </select>
@@ -359,7 +388,7 @@ export function AmortizationView({
 
           <div
             role="group"
-            aria-label="Schedule view granularity"
+            aria-label={t.amortization.granularityAria}
             className="inline-flex items-center p-1 bg-slate-100 rounded-lg"
           >
             <button
@@ -371,7 +400,7 @@ export function AmortizationView({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Ownership ({inputs.monthsOwned} mos)
+              {interpolate(t.amortization.tabOwnership, { months: inputs.monthsOwned })}
             </button>
             <button
               type="button"
@@ -382,7 +411,7 @@ export function AmortizationView({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Yearly Summary
+              {t.amortization.tabYearly}
             </button>
             <button
               type="button"
@@ -393,7 +422,7 @@ export function AmortizationView({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Monthly by Year
+              {t.amortization.tabMonthly}
             </button>
           </div>
         </div>
@@ -403,12 +432,12 @@ export function AmortizationView({
             <table className="w-full text-sm">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4 text-left">Year</th>
-                  <th className="py-3 px-4 text-right">Principal Paid</th>
-                  <th className="py-3 px-4 text-right">Interest Paid</th>
-                  <th className="py-3 px-4 text-right">Accum. Interest</th>
-                  <th className="py-3 px-4 text-right">Ending Balance</th>
-                  <th className="py-3 px-4 text-right">Full Break-Even</th>
+                  <th className="py-3 px-4 text-left">{t.amortization.colYear}</th>
+                  <th className="py-3 px-4 text-right">{t.amortization.colPrincipalPaid}</th>
+                  <th className="py-3 px-4 text-right">{t.amortization.colInterestPaid}</th>
+                  <th className="py-3 px-4 text-right">{t.amortization.colAccumInterest}</th>
+                  <th className="py-3 px-4 text-right">{t.amortization.colEndingBalance}</th>
+                  <th className="py-3 px-4 text-right">{t.amortization.colFullBreakEven}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono tabular-nums text-xs sm:text-sm">
@@ -422,27 +451,23 @@ export function AmortizationView({
                       }`}
                     >
                       <td className="px-4 text-left font-sans text-slate-900">
-                        Year {row.year}
+                        {interpolate(t.amortization.yearLabel, { year: row.year })}
                         {isCurrentYr && (
                           <span className="ml-2 text-xs text-teal-800 font-medium">
-                            (Current)
+                            {t.amortization.currentTag}
                           </span>
                         )}
                       </td>
                       <td className="px-4 text-right text-emerald-700">
-                        {formatCurrency(row.principalPaid)}
+                        {fmt(row.principalPaid)}
                       </td>
-                      <td className="px-4 text-right text-slate-700">
-                        {formatCurrency(row.interestPaid)}
-                      </td>
+                      <td className="px-4 text-right text-slate-700">{fmt(row.interestPaid)}</td>
                       <td className="px-4 text-right text-teal-800 font-medium">
-                        {formatCurrency(row.cumulativeInterest)}
+                        {fmt(row.cumulativeInterest)}
                       </td>
-                      <td className="px-4 text-right text-slate-900">
-                        {formatCurrency(row.endingBalance)}
-                      </td>
+                      <td className="px-4 text-right text-slate-900">{fmt(row.endingBalance)}</td>
                       <td className="px-4 text-right font-semibold text-teal-800">
-                        {formatCurrency(row.breakEvenAtYearEnd)}
+                        {fmt(row.breakEvenAtYearEnd)}
                       </td>
                     </tr>
                   );
@@ -453,13 +478,13 @@ export function AmortizationView({
             <table className="w-full text-sm">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4 text-left">Month</th>
-                  <th className="py-3 px-4 text-right">Scheduled P&amp;I</th>
-                  <th className="py-3 px-4 text-right">Principal</th>
-                  <th className="py-3 px-4 text-right">Extra Principal</th>
-                  <th className="py-3 px-4 text-right">Interest</th>
-                  <th className="py-3 px-4 text-right">Accum. Interest</th>
-                  <th className="py-3 px-4 text-right">Ending Balance</th>
+                  <th className="py-3 px-4 text-left">{t.amortization.colMonth}</th>
+                  <th className="py-3 px-4 text-right">{t.amortization.colScheduledPI}</th>
+                  <th className="py-3 px-4 text-right">{t.amortization.colPrincipal}</th>
+                  <th className="py-3 px-4 text-right">{t.amortization.colExtraPrincipal}</th>
+                  <th className="py-3 px-4 text-right">{t.amortization.colInterest}</th>
+                  <th className="py-3 px-4 text-right">{t.amortization.colAccumInterest}</th>
+                  <th className="py-3 px-4 text-right">{t.amortization.colEndingBalance}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono tabular-nums text-xs sm:text-sm">
@@ -473,30 +498,30 @@ export function AmortizationView({
                       }`}
                     >
                       <td className="px-4 text-left font-sans text-slate-900">
-                        Month {row.month}
+                        {interpolate(t.amortization.monthLabel, { month: row.month })}
                         {isCurrentMo && (
                           <span className="ml-2 text-xs text-teal-800 font-medium">
-                            (Selected)
+                            {t.amortization.selectedTag}
                           </span>
                         )}
                       </td>
                       <td className="px-4 text-right text-slate-800">
-                        {formatCurrency(row.scheduledPayment)}
+                        {fmt(row.scheduledPayment)}
                       </td>
                       <td className="px-4 text-right text-emerald-700">
-                        {formatCurrency(row.principalPayment)}
+                        {fmt(row.principalPayment)}
                       </td>
                       <td className="px-4 text-right text-teal-700">
-                        {row.extraPrincipal > 0 ? formatCurrency(row.extraPrincipal) : '—'}
+                        {row.extraPrincipal > 0 ? fmt(row.extraPrincipal) : '—'}
                       </td>
                       <td className="px-4 text-right text-slate-700">
-                        {formatCurrency(row.interestPayment)}
+                        {fmt(row.interestPayment)}
                       </td>
                       <td className="px-4 text-right text-teal-800 font-medium">
-                        {formatCurrency(row.cumulativeInterest)}
+                        {fmt(row.cumulativeInterest)}
                       </td>
                       <td className="px-4 text-right font-medium text-slate-900">
-                        {formatCurrency(row.remainingBalance)}
+                        {fmt(row.remainingBalance)}
                       </td>
                     </tr>
                   );
@@ -504,7 +529,7 @@ export function AmortizationView({
                 {granularity === 'ownership' && ownershipMonths.length === 0 && (
                   <tr>
                     <td colSpan={7} className="py-8 text-center font-sans text-sm text-slate-500">
-                      Set Monthly Payments Made above 0 in the calculator to generate your ownership amortization schedule.
+                      {t.amortization.emptyOwnership}
                     </td>
                   </tr>
                 )}

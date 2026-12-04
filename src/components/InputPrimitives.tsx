@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { useLocale } from '../i18n/LocaleContext';
 import { InputMode } from '../types/calculator';
 
 interface SectionPanelProps {
@@ -23,6 +24,7 @@ export function SectionPanel({
   defaultOpen = true,
   children,
 }: SectionPanelProps) {
+  const { t } = useLocale();
   const [isOpen, setIsOpen] = useState(defaultOpen);
 
   return (
@@ -68,7 +70,7 @@ export function SectionPanel({
           <button
             type="button"
             onClick={() => setIsOpen((prev) => !prev)}
-            aria-label={isOpen ? `Collapse ${title}` : `Expand ${title}`}
+            aria-label={`${isOpen ? t.form.collapseSection : t.form.expandSection} ${title}`}
             className="p-2 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
           >
             {isOpen ? (
@@ -153,7 +155,7 @@ export function NumberField({
           onChange={handleChange}
           className={`w-full h-10 rounded-lg border border-slate-200 bg-white text-sm font-mono tabular-nums text-slate-900 transition-colors focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15 disabled:bg-slate-50 disabled:text-slate-400 ${
             prefix ? 'pl-7' : 'pl-3'
-          } ${suffix ? 'pr-12' : 'pr-3'}`}
+          } ${suffix ? 'pr-16' : 'pr-3'}`}
         />
         {suffix && (
           <span className="pointer-events-none absolute right-3 text-xs font-mono text-slate-400">
@@ -197,6 +199,8 @@ export function DualModeField({
   stepPercent = 0.25,
   stepDollar = 1000,
 }: DualModeFieldProps) {
+  const { t } = useLocale();
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value;
     if (raw === '') {
@@ -218,7 +222,7 @@ export function DualModeField({
         </label>
         <div
           role="group"
-          aria-label={`${label} unit`}
+          aria-label={`${label} ${t.form.unitAria}`}
           className="inline-flex items-center p-0.5 bg-slate-100 rounded-md shrink-0"
         >
           <button

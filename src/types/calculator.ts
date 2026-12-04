@@ -1,13 +1,15 @@
+export type Locale = 'en' | 'fr';
+
 export type InputMode = 'percent' | 'dollar';
 
 export type ImprovementCategory =
-  | 'Kitchen & Bath'
-  | 'Roof & Exterior'
-  | 'Systems & Mechanical'
-  | 'Flooring & Interior'
-  | 'Addition & Structural'
-  | 'Landscaping & Outdoor'
-  | 'Other';
+  | 'kitchen_bath'
+  | 'roof_exterior'
+  | 'systems_mechanical'
+  | 'flooring_interior'
+  | 'addition_structural'
+  | 'landscaping_outdoor'
+  | 'other';
 
 export interface ImprovementItem {
   id: string;
@@ -16,17 +18,18 @@ export interface ImprovementItem {
   cost: number;
 }
 
-export type TaxFilingStatus = 'primary_single' | 'primary_married' | 'investment';
+export type TaxFilingStatus = 'principal_residence' | 'investment';
 
 export interface CalculatorInputs {
-  // 1. Purchase & Financing
+  // 1. Purchase & Financing (Canadian Mortgage Rules)
   purchasePrice: number;
   downPaymentMode: InputMode;
   downPaymentValue: number; // % if percent, $ if dollar
+  includeCmhcInsurance: boolean; // Auto CMHC default insurance added to mortgage when < 20% down
   buyerClosingMode: InputMode;
-  buyerClosingValue: number; // % if percent, $ if dollar
-  interestRate: number; // Annual % (e.g. 6.5)
-  loanTermYears: number; // e.g. 30
+  buyerClosingValue: number; // % if percent, $ if dollar (Land transfer / Welcome tax, notary/legal)
+  interestRate: number; // Annual nominal % compounded semi-annually (Canadian standard)
+  loanTermYears: number; // Amortization period in years (e.g. 25)
 
   // 2. Payments Made & Loan Status
   monthsOwned: number; // Total monthly payments made
@@ -41,23 +44,22 @@ export interface CalculatorInputs {
   // 4. Ongoing Ownership / Carrying Costs
   includeCarryingCosts: boolean;
   propertyTaxMode: InputMode; // % of purchase price per year OR annual $
-  propertyTaxValue: number;
+  propertyTaxValue: number; // Municipal + school property taxes
   annualInsurance: number;
-  monthlyHoa: number;
-  monthlyPmi: number;
+  monthlyCondoFees: number; // Condo / strata fees
   maintenanceMode: InputMode; // % of purchase price per year OR monthly $
   maintenanceValue: number;
   monthlyOtherCarrying: number;
   includeRentOffset: boolean;
   monthlyEquivalentRent: number;
 
-  // 5. Selling Costs & Taxes
+  // 5. Selling Costs & CRA Capital Gains
   listingAgentPercent: number;
   buyerAgentPercent: number;
-  sellerClosingPercent: number; // Transfer tax, title insurance, recording
-  fixedSellingCosts: number; // Staging, pre-sale repairs, attorney, moving, concessions
+  sellerClosingPercent: number; // Sales tax on commission (GST/HST/QST) & other % fees
+  fixedSellingCosts: number; // Legal/notary, mortgage discharge/penalty, staging, moving
   taxStatus: TaxFilingStatus;
-  capitalGainsTaxRate: number; // % (e.g. 15 or 20)
+  marginalTaxRate: number; // Combined federal + provincial marginal tax rate % (50% CRA inclusion applied)
   targetProfitMarginPercent: number; // % of total cash invested (0 = break-even)
 }
 
@@ -68,11 +70,9 @@ export interface AmortizationMonth {
   principalPayment: number;
   interestPayment: number;
   extraPrincipal: number;
-  pmiPayment: number;
   remainingBalance: number;
   cumulativePrincipal: number;
   cumulativeInterest: number;
-  cumulativePmi: number;
 }
 
 export interface AmortizationYearRow {
@@ -81,7 +81,6 @@ export interface AmortizationYearRow {
   totalPayment: number;
   principalPaid: number;
   interestPaid: number;
-  pmiPaid: number;
   endingBalance: number;
   cumulativePrincipal: number;
   cumulativeInterest: number;
@@ -98,9 +97,9 @@ export interface SaleSimulationResult {
   totalSellingCosts: number;
   mortgagePayoff: number;
   netProceedsBeforeTax: number;
-  adjustedTaxBasis: number;
-  taxExclusionApplied: number;
-  taxableCapitalGain: number;
+  adjustedCostBase: number;
+  capitalGainBeforeInclusion: number;
+  taxableCapitalGain: number; // 50% CRA inclusion (0 for principal residence)
   estimatedCapitalGainsTax: number;
   cashAtClosingAfterTax: number;
   totalCashOutOfPocket: number;
@@ -117,7 +116,10 @@ export interface BreakEvenMetrics {
   purchasePrice: number;
   downPaymentDollar: number;
   downPaymentPercent: number;
-  loanAmount: number;
+  baseLoanAmount: number;
+  cmhcRatePercent: number;
+  cmhcInsuranceAmount: number;
+  loanAmount: number; // baseLoanAmount + cmhcInsuranceAmount
   buyerClosingDollar: number;
   monthlyPI: number;
   totalLoanMonths: number;
@@ -130,8 +132,6 @@ export interface BreakEvenMetrics {
   interestShareOfPIPercent: number;
   interestImpactOnSalePrice: number;
   remainingBalance: number;
-  totalPmiPaid: number;
-  pmiMonthsCharged: number;
 
   // Improvements
   totalImprovements: number;
@@ -140,11 +140,11 @@ export interface BreakEvenMetrics {
   annualPropertyTax: number;
   totalPropertyTax: number;
   totalInsurance: number;
-  totalHoa: number;
+  totalCondoFees: number;
   annualMaintenance: number;
   totalMaintenance: number;
   totalOtherCarrying: number;
-  totalCarryingCosts: number; // Includes PMI + tax + insurance + HOA + maintenance + other
+  totalCarryingCosts: number;
   activeCarryingCosts: number; // 0 if includeCarryingCosts is false
   rentOffsetCredit: number; // 0 if includeRentOffset is false
 
@@ -155,9 +155,10 @@ export interface BreakEvenMetrics {
   totalCashInvestedFull: number; // Down + BuyClosing + P&I Paid + Improvements + ActiveCarrying
   totalCashInvestedCapitalOnly: number; // Down + BuyClosing + P&I Paid + Improvements
 
-  // Tax parameters
-  adjustedTaxBasis: number; // PurchasePrice + BuyerClosing + Improvements
-  taxExclusionAmount: number; // $250k / $500k if primary >= 24 mos, else 0
+  // CRA Tax parameters
+  adjustedCostBase: number; // PurchasePrice + BuyerClosing + Improvements
+  effectiveCapitalGainsTaxRate: number; // 0% if principal residence, else marginalTaxRate * 0.5
+  isPrincipalResidenceExempt: boolean;
 
   // Target Profit Margin results
   targetProfitMarginPercent: number;
@@ -180,12 +181,13 @@ export interface BreakEvenMetrics {
 
 export interface PresetScenario {
   id: string;
-  label: string;
-  summary: string;
+  label: Record<Locale, string>;
+  summary: Record<Locale, string>;
   inputs: CalculatorInputs;
+  improvementNames: Record<Locale, Record<string, string>>;
 }
 
-export type PropertyType = 'Single Family' | 'Condo / Townhome' | 'Multi-Family' | 'Other';
+export type PropertyType = 'single_family' | 'condo_townhome' | 'multi_family' | 'other';
 
 export interface PropertyProfile {
   address: string;
@@ -225,4 +227,86 @@ export interface MarketCompsReport {
   searchedAt: string;
 }
 
-export type ActiveView = 'calculator' | 'market' | 'breakdown' | 'amortization' | 'scenarios';
+export type ActiveView =
+  | 'calculator'
+  | 'documents'
+  | 'market'
+  | 'breakdown'
+  | 'amortization'
+  | 'scenarios';
+
+export type ExtractedFieldKey =
+  | 'purchasePrice'
+  | 'downPaymentDollar'
+  | 'buyerClosingDollar'
+  | 'interestRate'
+  | 'loanTermYears'
+  | 'monthsOwned'
+  | 'remainingBalance'
+  | 'annualPropertyTax'
+  | 'annualInsurance'
+  | 'monthlyCondoFees'
+  | 'fixedSellingCosts'
+  | 'propertyAddress'
+  | 'bedrooms'
+  | 'bathrooms'
+  | 'sqft';
+
+export type ExtractionConfidence = 'High' | 'Medium' | 'Low';
+
+export interface ExtractedFieldItem {
+  fieldKey: ExtractedFieldKey;
+  value: number | string;
+  sourceFile: string;
+  evidence: string;
+  confidence: ExtractionConfidence;
+}
+
+export interface ExtractedImprovementItem {
+  id: string;
+  name: string;
+  category: ImprovementCategory;
+  cost: number;
+  sourceFile: string;
+  evidence: string;
+  confidence: ExtractionConfidence;
+}
+
+export interface DocumentParseResult {
+  summary: string;
+  fileNames: string[];
+  extractedFields: ExtractedFieldItem[];
+  extractedImprovements: ExtractedImprovementItem[];
+  warnings: string[];
+  parsedAt: string;
+}
+
+export interface ParsedDocumentRecord {
+  id: string;
+  ownerId: string;
+  fileNames: string[];
+  documentSummary: string;
+  locale: Locale;
+  extractedFields: ExtractedFieldItem[];
+  extractedImprovements: ExtractedImprovementItem[];
+  appliedFieldCount: number;
+  appliedImprovementCount: number;
+  status: 'pending_review' | 'applied' | 'archived';
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+
+export interface WorkspaceSnapshotRecord {
+  id: string;
+  ownerId: string;
+  title: string;
+  address: string;
+  locale: Locale;
+  inputs: CalculatorInputs;
+  propertyProfile: PropertyProfile;
+  fullBreakEvenPrice: number;
+  targetSalePrice: number;
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMapsLibrary } from '@vis.gl/react-google-maps';
+import { Locale } from '../types/calculator';
 
 export interface UseAutocompleteSuggestionsReturn {
   suggestions: google.maps.places.AutocompleteSuggestion[];
@@ -21,14 +22,15 @@ export function isMapsQuotaError(err: unknown): boolean {
 }
 
 /**
- * Fetches debounced Places API (New) autocomplete predictions using
- * AutocompleteSuggestion.fetchAutocompleteSuggestions with session-token reuse
- * and request-key error latching.
+ * Fetches debounced Places API (New) autocomplete predictions restricted to Canada
+ * using AutocompleteSuggestion.fetchAutocompleteSuggestions with session-token reuse
+ * and dynamic EN-CA / FR-CA language support.
  * Doc ref: https://developers.google.com/maps/documentation/javascript/place-autocomplete-data?utm_campaign=gmp_mcp_codeassist_v1_aistudio
  */
 export function useAutocompleteSuggestions(
   inputString: string,
-  enabled: boolean
+  enabled: boolean,
+  locale: Locale = 'en'
 ): UseAutocompleteSuggestionsReturn {
   const placesLib = useMapsLibrary('places');
 
@@ -41,6 +43,7 @@ export function useAutocompleteSuggestions(
   const [retryCount, setRetryCount] = useState(0);
 
   const trimmed = inputString.trim();
+  const languageCode = locale === 'fr' ? 'fr-CA' : 'en-CA';
 
   useEffect(() => {
     if (!placesLib || !enabled) {
@@ -56,7 +59,7 @@ export function useAutocompleteSuggestions(
       return;
     }
 
-    const requestKey = `${trimmed}::${retryCount}`;
+    const requestKey = `${trimmed}::${languageCode}::${retryCount}`;
     if (lastFetchedKeyRef.current === requestKey) return;
 
     let cancelled = false;
@@ -74,7 +77,9 @@ export function useAutocompleteSuggestions(
       const request: google.maps.places.AutocompleteRequest = {
         input: trimmed,
         sessionToken: sessionTokenRef.current,
-        language: 'en-US',
+        language: languageCode,
+        region: 'ca',
+        includedRegionCodes: ['ca'],
       };
 
       setIsLoading(true);
@@ -112,7 +117,7 @@ export function useAutocompleteSuggestions(
         setIsLoading(false);
       }
     };
-  }, [placesLib, trimmed, enabled, retryCount]);
+  }, [placesLib, trimmed, enabled, languageCode, retryCount]);
 
   const retry = useCallback(() => {
     lastFetchedKeyRef.current = null;

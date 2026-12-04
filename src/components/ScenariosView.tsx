@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
+import { useLocale } from '../i18n/LocaleContext';
+import { interpolate } from '../i18n/translations';
 import { ActiveView, BreakEvenMetrics, CalculatorInputs } from '../types/calculator';
 import {
   calculateBreakEvenMetrics,
@@ -22,18 +24,31 @@ export function ScenariosView({
   onSelectSimulatedPrice,
   onNavigateView,
 }: ScenariosViewProps) {
+  const { locale, t } = useLocale();
+  const fmt = (val: number, sign = false) => formatCurrency(val, sign, locale);
+  const fmtPct = (val: number, dec = 1, sign = false) => formatPercent(val, dec, sign, locale);
+  const fmtDur = (months: number) => formatMonthsAsDuration(months, locale);
+
   const [annualAppreciationRate, setAnnualAppreciationRate] = useState(4.0);
 
   const base = metrics.fullBreakEvenPrice;
 
   const pricePoints = [
-    { label: 'Walk-Away Minimum', price: metrics.walkAwayPrice, isBenchmark: true },
-    { label: 'Original Purchase Price', price: metrics.purchasePrice, isBenchmark: true },
-    { label: '-10% Below Break-Even', price: base * 0.9, isBenchmark: false },
-    { label: '-5% Below Break-Even', price: base * 0.95, isBenchmark: false },
-    { label: 'Capital Break-Even', price: metrics.capitalBreakEvenPrice, isBenchmark: true },
+    { label: t.scenarios.walkAwayMin, price: metrics.walkAwayPrice, isBenchmark: true },
+    { label: t.scenarios.originalPurchase, price: metrics.purchasePrice, isBenchmark: true },
     {
-      label: 'Full Break-Even (0% Profit)',
+      label: interpolate(t.scenarios.belowBreakEven, { pct: '-10%' }),
+      price: base * 0.9,
+      isBenchmark: false,
+    },
+    {
+      label: interpolate(t.scenarios.belowBreakEven, { pct: '-5%' }),
+      price: base * 0.95,
+      isBenchmark: false,
+    },
+    { label: t.scenarios.capitalBreakEven, price: metrics.capitalBreakEvenPrice, isBenchmark: true },
+    {
+      label: t.scenarios.fullBreakEvenZero,
       price: base,
       isBenchmark: true,
       isPrimary: metrics.targetProfitMarginPercent === 0,
@@ -41,17 +56,35 @@ export function ScenariosView({
     ...(metrics.targetProfitMarginPercent > 0
       ? [
           {
-            label: `Target Sale Price (+${formatPercent(metrics.targetProfitMarginPercent, 1)} Profit)`,
+            label: interpolate(t.scenarios.targetSalePriceLabel, {
+              pct: fmtPct(metrics.targetProfitMarginPercent, 1),
+            }),
             price: metrics.targetSalePrice,
             isBenchmark: true,
             isPrimary: true,
           },
         ]
       : []),
-    { label: '+5% Above Break-Even', price: base * 1.05, isBenchmark: false },
-    { label: '+10% Above Break-Even', price: base * 1.1, isBenchmark: false },
-    { label: '+15% Above Break-Even', price: base * 1.15, isBenchmark: false },
-    { label: '+25% Above Break-Even', price: base * 1.25, isBenchmark: false },
+    {
+      label: interpolate(t.scenarios.aboveBreakEven, { pct: '+5%' }),
+      price: base * 1.05,
+      isBenchmark: false,
+    },
+    {
+      label: interpolate(t.scenarios.aboveBreakEven, { pct: '+10%' }),
+      price: base * 1.1,
+      isBenchmark: false,
+    },
+    {
+      label: interpolate(t.scenarios.aboveBreakEven, { pct: '+15%' }),
+      price: base * 1.15,
+      isBenchmark: false,
+    },
+    {
+      label: interpolate(t.scenarios.aboveBreakEven, { pct: '+25%' }),
+      price: base * 1.25,
+      isBenchmark: false,
+    },
   ]
     .filter((p) => p.price > 0)
     .sort((a, b) => a.price - b.price);
@@ -64,9 +97,9 @@ export function ScenariosView({
     sellerClosingPercent: inputs.sellerClosingPercent,
     fixedSellingCosts: inputs.fixedSellingCosts,
     remainingBalance: metrics.remainingBalance,
-    adjustedTaxBasis: metrics.adjustedTaxBasis,
-    taxExclusion: metrics.taxExclusionAmount,
-    capitalGainsTaxRate: inputs.capitalGainsTaxRate,
+    adjustedCostBase: metrics.adjustedCostBase,
+    isPrincipalResidenceExempt: metrics.isPrincipalResidenceExempt,
+    marginalTaxRate: inputs.marginalTaxRate,
     totalCashOutOfPocket: metrics.totalCashInvestedFull,
     rentOffsetCredit: metrics.rentOffsetCredit,
   };
@@ -96,9 +129,9 @@ export function ScenariosView({
       sellerClosingPercent: inputs.sellerClosingPercent,
       fixedSellingCosts: inputs.fixedSellingCosts,
       remainingBalance: futureMetrics.remainingBalance,
-      adjustedTaxBasis: futureMetrics.adjustedTaxBasis,
-      taxExclusion: futureMetrics.taxExclusionAmount,
-      capitalGainsTaxRate: inputs.capitalGainsTaxRate,
+      adjustedCostBase: futureMetrics.adjustedCostBase,
+      isPrincipalResidenceExempt: futureMetrics.isPrincipalResidenceExempt,
+      marginalTaxRate: inputs.marginalTaxRate,
       totalCashOutOfPocket: futureMetrics.totalCashInvestedFull,
       rentOffsetCredit: futureMetrics.rentOffsetCredit,
     });
@@ -123,30 +156,23 @@ export function ScenariosView({
           className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-800 hover:underline mb-2 cursor-pointer"
         >
           <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-          Back to Calculator
+          {t.scenarios.backToCalc}
         </button>
         <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-          Sale Price Sensitivity &amp; Holding Horizons
+          {t.scenarios.title}
         </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Compare net proceeds across potential offer prices, or see whether holding longer improves
-          your break-even position.
-        </p>
+        <p className="text-sm text-slate-600 mt-1">{t.scenarios.subtitle}</p>
       </div>
 
       {/* Matrix 1: Sale Price Sensitivity */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              Offer Price Sensitivity Matrix
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Click any scenario row to load that sale price into the calculator simulator
-            </p>
+            <h2 className="text-base font-semibold text-slate-900">{t.scenarios.matrix1Title}</h2>
+            <p className="text-xs text-slate-500 mt-0.5">{t.scenarios.matrix1Sub}</p>
           </div>
           <span className="text-xs font-mono text-slate-500 tabular-nums">
-            Total cash invested: {formatCurrency(metrics.totalCashInvestedFull)}
+            {t.scenarios.totalCashInvested} {fmt(metrics.totalCashInvestedFull)}
           </span>
         </div>
 
@@ -154,13 +180,13 @@ export function ScenariosView({
           <table className="w-full text-sm">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
-                <th className="py-3 px-4 text-left">Scenario</th>
-                <th className="py-3 px-4 text-right">Sale Price</th>
-                <th className="py-3 px-4 text-right">Selling Fees</th>
-                <th className="py-3 px-4 text-right">Est. Tax</th>
-                <th className="py-3 px-4 text-right">Cash at Closing</th>
-                <th className="py-3 px-4 text-right">Net Profit / Loss</th>
-                <th className="py-3 px-4 text-right">ROI</th>
+                <th className="py-3 px-4 text-left">{t.scenarios.colScenario}</th>
+                <th className="py-3 px-4 text-right">{t.scenarios.colSalePrice}</th>
+                <th className="py-3 px-4 text-right">{t.scenarios.colSellingFees}</th>
+                <th className="py-3 px-4 text-right">{t.scenarios.colEstTax}</th>
+                <th className="py-3 px-4 text-right">{t.scenarios.colCashAtClosing}</th>
+                <th className="py-3 px-4 text-right">{t.scenarios.colNetProfitLoss}</th>
+                <th className="py-3 px-4 text-right">{t.scenarios.colRoi}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
@@ -168,7 +194,11 @@ export function ScenariosView({
                 const res = evaluateSalePrice(pt.price, evalShared);
                 const isProfit = res.netProfitLoss > 250;
                 const isLoss = res.netProfitLoss < -250;
-                const statusWord = isProfit ? 'Profit' : isLoss ? 'Loss' : 'Break-Even';
+                const statusWord = isProfit
+                  ? t.scenarios.statusProfit
+                  : isLoss
+                  ? t.scenarios.statusLoss
+                  : t.scenarios.statusBreakEven;
                 const statusColor = isProfit
                   ? 'text-emerald-700'
                   : isLoss
@@ -186,29 +216,29 @@ export function ScenariosView({
                       pt.isPrimary ? 'bg-teal-50/60 font-medium' : ''
                     }`}
                   >
-                    <td className="px-4 text-left text-slate-900 whitespace-nowrap">
-                      {pt.label}
-                    </td>
+                    <td className="px-4 text-left text-slate-900 whitespace-nowrap">{pt.label}</td>
                     <td className="px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
-                      {formatCurrency(res.salePrice)}
+                      {fmt(res.salePrice)}
                     </td>
                     <td className="px-4 text-right font-mono text-slate-600 tabular-nums">
-                      -{formatCurrency(res.totalSellingCosts)}
+                      -{fmt(res.totalSellingCosts)}
                     </td>
                     <td className="px-4 text-right font-mono text-slate-600 tabular-nums">
                       {res.estimatedCapitalGainsTax > 0
-                        ? `-${formatCurrency(res.estimatedCapitalGainsTax)}`
-                        : '$0'}
+                        ? `-${fmt(res.estimatedCapitalGainsTax)}`
+                        : fmt(0)}
                     </td>
                     <td className="px-4 text-right font-mono text-slate-900 tabular-nums">
-                      {formatCurrency(res.cashAtClosingAfterTax)}
+                      {fmt(res.cashAtClosingAfterTax)}
                     </td>
-                    <td className={`px-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${statusColor}`}>
-                      {formatCurrency(res.netProfitLoss, true)}{' '}
+                    <td
+                      className={`px-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${statusColor}`}
+                    >
+                      {fmt(res.netProfitLoss, true)}{' '}
                       <span className="font-sans text-[11px] font-normal ml-1">({statusWord})</span>
                     </td>
                     <td className={`px-4 text-right font-mono tabular-nums ${statusColor}`}>
-                      {formatPercent(res.roiPercent, 1, true)}
+                      {fmtPct(res.roiPercent, 1, true)}
                     </td>
                   </tr>
                 );
@@ -222,12 +252,8 @@ export function ScenariosView({
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              Sell Now vs. Hold Longer Projection
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Compares projected home appreciation against accumulating interest and ownership costs
-            </p>
+            <h2 className="text-base font-semibold text-slate-900">{t.scenarios.matrix2Title}</h2>
+            <p className="text-xs text-slate-500 mt-0.5">{t.scenarios.matrix2Sub}</p>
           </div>
 
           <div className="flex items-center gap-3 min-w-[240px]">
@@ -235,7 +261,7 @@ export function ScenariosView({
               htmlFor="appreciation-rate-slider"
               className="text-xs font-medium text-slate-700 whitespace-nowrap"
             >
-              Assumed appreciation:
+              {t.scenarios.assumedAppreciation}
             </label>
             <input
               id="appreciation-rate-slider"
@@ -247,8 +273,9 @@ export function ScenariosView({
               onChange={(e) => setAnnualAppreciationRate(Number(e.target.value))}
               className="w-28"
             />
-            <span className="text-xs font-mono font-semibold text-teal-800 tabular-nums w-12 text-right">
-              {annualAppreciationRate.toFixed(1)}%/yr
+            <span className="text-xs font-mono font-semibold text-teal-800 tabular-nums w-16 text-right">
+              {fmtPct(annualAppreciationRate, 1)}
+              {t.scenarios.perYearShort}
             </span>
           </div>
         </div>
@@ -257,19 +284,23 @@ export function ScenariosView({
           <table className="w-full text-sm">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
-                <th className="py-3 px-4 text-left">Holding Horizon</th>
-                <th className="py-3 px-4 text-right">Projected Home Value</th>
-                <th className="py-3 px-4 text-right">Required Break-Even</th>
-                <th className="py-3 px-4 text-right">Loan Balance</th>
-                <th className="py-3 px-4 text-right">Cash at Closing</th>
-                <th className="py-3 px-4 text-right">Projected Net Outcome</th>
+                <th className="py-3 px-4 text-left">{t.scenarios.colHorizon}</th>
+                <th className="py-3 px-4 text-right">{t.scenarios.colProjectedValue}</th>
+                <th className="py-3 px-4 text-right">{t.scenarios.colRequiredBreakEven}</th>
+                <th className="py-3 px-4 text-right">{t.scenarios.colLoanBalance}</th>
+                <th className="py-3 px-4 text-right">{t.scenarios.colCashAtClosing}</th>
+                <th className="py-3 px-4 text-right">{t.scenarios.colProjectedOutcome}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
               {horizonRows.map((row) => {
                 const isProfit = row.netProfitLoss > 250;
                 const isLoss = row.netProfitLoss < -250;
-                const statusWord = isProfit ? 'Surplus' : isLoss ? 'Shortfall' : 'Break-Even';
+                const statusWord = isProfit
+                  ? t.scenarios.statusSurplus
+                  : isLoss
+                  ? t.scenarios.statusShortfall
+                  : t.scenarios.statusBreakEven;
                 const statusColor = isProfit
                   ? 'text-emerald-700'
                   : isLoss
@@ -284,25 +315,35 @@ export function ScenariosView({
                     }`}
                   >
                     <td className="px-4 text-left text-slate-900 whitespace-nowrap">
-                      {row.extraYrs === 0 ? 'Sell Today' : `Hold +${row.extraYrs} ${row.extraYrs === 1 ? 'Year' : 'Years'}`}{' '}
+                      {row.extraYrs === 0
+                        ? t.scenarios.sellToday
+                        : interpolate(t.scenarios.holdExtra, {
+                            years: row.extraYrs,
+                            unit:
+                              row.extraYrs === 1
+                                ? t.scenarios.yearSingular
+                                : t.scenarios.yearPlural,
+                          })}{' '}
                       <span className="text-xs text-slate-500 font-mono">
-                        ({formatMonthsAsDuration(row.futureMonths)} total)
+                        ({fmtDur(row.futureMonths)} {t.scenarios.totalSuffix})
                       </span>
                     </td>
                     <td className="px-4 text-right font-mono font-medium text-slate-900 tabular-nums">
-                      {formatCurrency(row.projectedMarketValue)}
+                      {fmt(row.projectedMarketValue)}
                     </td>
                     <td className="px-4 text-right font-mono text-teal-800 tabular-nums">
-                      {formatCurrency(row.breakEvenPrice)}
+                      {fmt(row.breakEvenPrice)}
                     </td>
                     <td className="px-4 text-right font-mono text-slate-600 tabular-nums">
-                      {formatCurrency(row.remainingBalance)}
+                      {fmt(row.remainingBalance)}
                     </td>
                     <td className="px-4 text-right font-mono text-slate-900 tabular-nums">
-                      {formatCurrency(row.cashAtClosing)}
+                      {fmt(row.cashAtClosing)}
                     </td>
-                    <td className={`px-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${statusColor}`}>
-                      {formatCurrency(row.netProfitLoss, true)}{' '}
+                    <td
+                      className={`px-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${statusColor}`}
+                    >
+                      {fmt(row.netProfitLoss, true)}{' '}
                       <span className="font-sans text-[11px] font-normal ml-1">({statusWord})</span>
                     </td>
                   </tr>

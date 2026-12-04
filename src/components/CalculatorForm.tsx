@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { CalendarRange, ChevronDown, ChevronUp, Download, ExternalLink } from 'lucide-react';
+import { useLocale } from '../i18n/LocaleContext';
+import { interpolate } from '../i18n/translations';
 import { ActiveView, BreakEvenMetrics, CalculatorInputs, TaxFilingStatus } from '../types/calculator';
 import {
   formatCurrency,
@@ -18,7 +20,7 @@ interface CalculatorFormProps {
   onExportAmortizationCsv: () => void;
 }
 
-const TERM_OPTIONS = [15, 20, 30];
+const TERM_OPTIONS = [15, 20, 25, 30];
 const DURATION_QUICK_MONTHS = [12, 24, 36, 60, 84, 120];
 const PROFIT_MARGIN_QUICK_OPTIONS = [0, 5, 10, 15, 20, 25];
 
@@ -30,10 +32,15 @@ export function CalculatorForm({
   onNavigateView,
   onExportAmortizationCsv,
 }: CalculatorFormProps) {
+  const { locale, t } = useLocale();
   const [showInlineAmortization, setShowInlineAmortization] = useState(false);
   const [inlineScheduleScope, setInlineScheduleScope] = useState<'ownership' | 'yearly'>('ownership');
   const maxSliderMonths = Math.max(inputs.loanTermYears * 12, inputs.monthsOwned, 120);
   const ownershipMonths = metrics.monthlySchedule.slice(0, Math.max(0, inputs.monthsOwned));
+
+  const fmt = (val: number, sign = false) => formatCurrency(val, sign, locale);
+  const fmtPct = (val: number, dec = 1, sign = false) => formatPercent(val, dec, sign, locale);
+  const fmtDur = (months: number) => formatMonthsAsDuration(months, locale);
 
   const handleDownPaymentModeChange = (newMode: 'percent' | 'dollar') => {
     if (newMode === inputs.downPaymentMode) return;
@@ -107,124 +114,165 @@ export function CalculatorForm({
     }
   };
 
+  const effectiveGainRate = inputs.marginalTaxRate * 0.5;
+
   return (
     <div className="space-y-5">
-      {/* 01. Purchase & Financing */}
+      {/* 01. Purchase & Canadian Mortgage Terms */}
       <SectionPanel
         id="section-purchase"
         stepNumber="01"
-        title="Purchase & Mortgage Terms"
-        subtitle="Original purchase price, down payment, acquisition closing costs, and loan rate"
-        summaryLabel="Original loan"
-        summaryValue={formatCurrency(metrics.loanAmount)}
+        title={t.form.sec1Title}
+        subtitle={t.form.sec1Subtitle}
+        summaryLabel={t.form.sec1Summary}
+        summaryValue={fmt(metrics.loanAmount)}
       >
-        <div className="pt-4 grid grid-cols-1 sm:grid-cols-2 gap-5">
-          <NumberField
-            id="purchase-price"
-            label="House Purchase Price"
-            prefix="$"
-            value={inputs.purchasePrice}
-            onChange={(val) => onUpdate('purchasePrice', val)}
-            step={5000}
-            helperText="Original contract price paid for the home"
-          />
+        <div className="pt-4 space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            <NumberField
+              id="purchase-price"
+              label={t.form.purchasePrice}
+              prefix="$"
+              value={inputs.purchasePrice}
+              onChange={(val) => onUpdate('purchasePrice', val)}
+              step={5000}
+              helperText={t.form.purchasePriceHelper}
+            />
 
-          <DualModeField
-            id="down-payment"
-            label="Down Payment"
-            mode={inputs.downPaymentMode}
-            value={inputs.downPaymentValue}
-            onModeChange={handleDownPaymentModeChange}
-            onValueChange={(val) => onUpdate('downPaymentValue', val)}
-            stepPercent={1}
-            stepDollar={5000}
-            helperText={
-              inputs.downPaymentMode === 'percent'
-                ? `${formatCurrency(metrics.downPaymentDollar)} cash down · ${formatCurrency(metrics.loanAmount)} loan`
-                : `${formatPercent(metrics.downPaymentPercent, 1)} down · ${formatCurrency(metrics.loanAmount)} loan`
-            }
-          />
+            <DualModeField
+              id="down-payment"
+              label={t.form.downPayment}
+              mode={inputs.downPaymentMode}
+              value={inputs.downPaymentValue}
+              onModeChange={handleDownPaymentModeChange}
+              onValueChange={(val) => onUpdate('downPaymentValue', val)}
+              stepPercent={1}
+              stepDollar={5000}
+              helperText={
+                inputs.downPaymentMode === 'percent'
+                  ? `${fmt(metrics.downPaymentDollar)} ${interpolate(t.form.downCashLoan, {
+                      loan: fmt(metrics.loanAmount),
+                    })}`
+                  : `${fmtPct(metrics.downPaymentPercent, 1)} ${interpolate(t.form.downPctLoan, {
+                      loan: fmt(metrics.loanAmount),
+                    })}`
+              }
+            />
 
-          <NumberField
-            id="interest-rate"
-            label="Mortgage Interest Rate (APR)"
-            suffix="%"
-            value={inputs.interestRate}
-            onChange={(val) => onUpdate('interestRate', val)}
-            max={25}
-            step={0.125}
-            helperText={
-              metrics.loanAmount > 0
-                ? `Monthly P&I payment: ${formatCurrency(metrics.monthlyPI)} / mo`
-                : 'Cash purchase (no mortgage payment)'
-            }
-          />
+            <NumberField
+              id="interest-rate"
+              label={t.form.interestRate}
+              suffix="%"
+              value={inputs.interestRate}
+              onChange={(val) => onUpdate('interestRate', val)}
+              max={25}
+              step={0.05}
+              helperText={
+                metrics.loanAmount > 0
+                  ? interpolate(t.form.monthlyPIHelper, { amount: fmt(metrics.monthlyPI) })
+                  : t.form.cashPurchaseHelper
+              }
+            />
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="loan-term" className="block text-sm font-medium text-slate-700">
-                Loan Term
-              </label>
-              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md">
-                {TERM_OPTIONS.map((yr) => (
-                  <button
-                    key={yr}
-                    type="button"
-                    onClick={() => onUpdate('loanTermYears', yr)}
-                    className={`px-2 py-0.5 text-xs font-mono rounded transition-colors cursor-pointer whitespace-nowrap ${
-                      inputs.loanTermYears === yr
-                        ? 'bg-white text-slate-900 font-medium shadow-xs'
-                        : 'text-slate-500 hover:text-slate-800'
-                    }`}
-                  >
-                    {yr}y
-                  </button>
-                ))}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="loan-term" className="block text-sm font-medium text-slate-700">
+                  {t.form.amortizationPeriod}
+                </label>
+                <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md">
+                  {TERM_OPTIONS.map((yr) => (
+                    <button
+                      key={yr}
+                      type="button"
+                      onClick={() => onUpdate('loanTermYears', yr)}
+                      className={`px-2 py-0.5 text-xs font-mono rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        inputs.loanTermYears === yr
+                          ? 'bg-white text-slate-900 font-medium shadow-xs'
+                          : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      {yr}
+                      {t.form.yearShort}
+                    </button>
+                  ))}
+                </div>
               </div>
+              <div className="relative flex items-center">
+                <input
+                  id="loan-term"
+                  type="number"
+                  min={1}
+                  max={40}
+                  step={1}
+                  value={inputs.loanTermYears}
+                  onChange={(e) =>
+                    onUpdate(
+                      'loanTermYears',
+                      Math.max(1, Math.min(40, parseInt(e.target.value, 10) || 1))
+                    )
+                  }
+                  className="w-full h-10 pl-3 pr-14 rounded-lg border border-slate-200 bg-white text-sm font-mono tabular-nums text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                />
+                <span className="pointer-events-none absolute right-3 text-xs font-mono text-slate-400">
+                  {t.form.yearsSuffix}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 tabular-nums">
+                {interpolate(t.form.totalScheduledPayments, { count: inputs.loanTermYears * 12 })}
+              </p>
             </div>
-            <div className="relative flex items-center">
-              <input
-                id="loan-term"
-                type="number"
-                min={1}
-                max={50}
-                step={1}
-                value={inputs.loanTermYears}
-                onChange={(e) =>
-                  onUpdate('loanTermYears', Math.max(1, Math.min(50, parseInt(e.target.value, 10) || 1)))
-                }
-                className="w-full h-10 pl-3 pr-14 rounded-lg border border-slate-200 bg-white text-sm font-mono tabular-nums text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
-              />
-              <span className="pointer-events-none absolute right-3 text-xs font-mono text-slate-400">
-                years
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 tabular-nums">
-              {inputs.loanTermYears * 12} total scheduled monthly payments
-            </p>
-          </div>
 
-          <DualModeField
-            id="buyer-closing"
-            label="Buyer Closing Costs"
-            mode={inputs.buyerClosingMode}
-            value={inputs.buyerClosingValue}
-            onModeChange={handleBuyerClosingModeChange}
-            onValueChange={(val) => onUpdate('buyerClosingValue', val)}
-            maxPercent={15}
-            stepPercent={0.25}
-            stepDollar={500}
-            helperText={
-              inputs.buyerClosingMode === 'percent'
-                ? `${formatCurrency(metrics.buyerClosingDollar)} (title, origination, appraisal, points)`
-                : `${formatPercent(
-                    metrics.purchasePrice > 0
-                      ? (metrics.buyerClosingDollar / metrics.purchasePrice) * 100
-                      : 0,
-                    2
-                  )} of purchase price`
-            }
-          />
+            <DualModeField
+              id="buyer-closing"
+              label={t.form.buyerClosingCosts}
+              mode={inputs.buyerClosingMode}
+              value={inputs.buyerClosingValue}
+              onModeChange={handleBuyerClosingModeChange}
+              onValueChange={(val) => onUpdate('buyerClosingValue', val)}
+              maxPercent={15}
+              stepPercent={0.25}
+              stepDollar={500}
+              helperText={
+                inputs.buyerClosingMode === 'percent'
+                  ? interpolate(t.form.buyerClosingHelperPct, {
+                      amount: fmt(metrics.buyerClosingDollar),
+                    })
+                  : interpolate(t.form.buyerClosingHelperDollar, {
+                      pct: fmtPct(
+                        metrics.purchasePrice > 0
+                          ? (metrics.buyerClosingDollar / metrics.purchasePrice) * 100
+                          : 0,
+                        2
+                      ),
+                    })
+              }
+            />
+
+            {/* Canadian CMHC Mortgage Default Insurance */}
+            <div className="space-y-1.5 pt-1 sm:pt-6">
+              <label className="inline-flex items-start gap-2.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={inputs.includeCmhcInsurance}
+                  onChange={(e) => onUpdate('includeCmhcInsurance', e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700 cursor-pointer shrink-0"
+                />
+                <span>{t.form.cmhcToggleLabel}</span>
+              </label>
+              <p className="text-xs text-slate-500 pl-6 tabular-nums">
+                {metrics.downPaymentPercent >= 20
+                  ? t.form.cmhcNotRequired
+                  : metrics.purchasePrice >= 1500000
+                  ? t.form.cmhcOverCap
+                  : inputs.includeCmhcInsurance && metrics.cmhcInsuranceAmount > 0
+                  ? interpolate(t.form.cmhcAppliedNote, {
+                      amount: fmt(metrics.cmhcInsuranceAmount),
+                      rate: metrics.cmhcRatePercent.toFixed(2),
+                    })
+                  : t.form.cmhcNotRequired}
+              </p>
+            </div>
+          </div>
         </div>
       </SectionPanel>
 
@@ -232,17 +280,17 @@ export function CalculatorForm({
       <SectionPanel
         id="section-payments"
         stepNumber="02"
-        title="Mortgage Payments Made"
-        subtitle="Track monthly payments made so far, extra principal contributions, and remaining payoff"
-        summaryLabel="Total P&I paid"
-        summaryValue={formatCurrency(metrics.totalPIPaid)}
+        title={t.form.sec2Title}
+        subtitle={t.form.sec2Subtitle}
+        summaryLabel={t.form.sec2Summary}
+        summaryValue={fmt(metrics.totalPIPaid)}
       >
         <div className="pt-4 space-y-5">
           {/* Payments Made Slider + Input */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label htmlFor="months-owned" className="text-sm font-medium text-slate-700">
-                Monthly Payments Made (Ownership Period)
+                {t.form.paymentsMadeLabel}
               </label>
               <div className="flex items-center gap-1.5 text-xs">
                 {DURATION_QUICK_MONTHS.map((m) => (
@@ -256,7 +304,8 @@ export function CalculatorForm({
                         : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    {m / 12}y
+                    {m / 12}
+                    {t.form.yearShort}
                   </button>
                 ))}
               </div>
@@ -266,7 +315,7 @@ export function CalculatorForm({
               <div className="sm:col-span-8 space-y-1">
                 <input
                   type="range"
-                  aria-label="Months owned slider"
+                  aria-label={t.form.monthsSliderAria}
                   min={0}
                   max={Math.min(maxSliderMonths, 360)}
                   step={1}
@@ -275,9 +324,11 @@ export function CalculatorForm({
                   className="w-full"
                 />
                 <div className="flex justify-between text-[11px] font-mono text-slate-400 tabular-nums">
-                  <span>0 mo</span>
-                  <span>{formatMonthsAsDuration(inputs.monthsOwned)}</span>
-                  <span>{Math.round(Math.min(maxSliderMonths, 360) / 12)} yrs</span>
+                  <span>0 {t.form.moShort}</span>
+                  <span>{fmtDur(inputs.monthsOwned)}</span>
+                  <span>
+                    {Math.round(Math.min(maxSliderMonths, 360) / 12)} {t.form.yrsShort}
+                  </span>
                 </div>
               </div>
 
@@ -286,16 +337,19 @@ export function CalculatorForm({
                   id="months-owned"
                   type="number"
                   min={0}
-                  max={600}
+                  max={480}
                   step={1}
                   value={inputs.monthsOwned}
                   onChange={(e) =>
-                    onUpdate('monthsOwned', Math.max(0, Math.min(600, parseInt(e.target.value, 10) || 0)))
+                    onUpdate(
+                      'monthsOwned',
+                      Math.max(0, Math.min(480, parseInt(e.target.value, 10) || 0))
+                    )
                   }
                   className="w-full h-10 pl-3 pr-16 rounded-lg border border-slate-200 bg-white text-sm font-mono tabular-nums text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
                 />
                 <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono text-slate-400">
-                  months
+                  {t.form.monthsSuffix}
                 </span>
               </div>
             </div>
@@ -304,23 +358,23 @@ export function CalculatorForm({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <NumberField
               id="extra-monthly-principal"
-              label="Extra Monthly Principal"
+              label={t.form.extraMonthlyPrincipal}
               prefix="$"
-              suffix="/ mo"
+              suffix={t.form.perMonth}
               value={inputs.extraMonthlyPrincipal}
               onChange={(val) => onUpdate('extraMonthlyPrincipal', val)}
               step={50}
-              helperText="Additional principal paid each month beyond scheduled P&I"
+              helperText={t.form.extraMonthlyHelper}
             />
 
             <NumberField
               id="lump-sum-principal"
-              label="One-Time Extra Principal"
+              label={t.form.lumpSumPrincipal}
               prefix="$"
               value={inputs.lumpSumPrincipal}
               onChange={(val) => onUpdate('lumpSumPrincipal', val)}
               step={1000}
-              helperText="Any lump-sum curtailment applied to your loan balance"
+              helperText={t.form.lumpSumHelper}
             />
           </div>
 
@@ -340,19 +394,19 @@ export function CalculatorForm({
                 }
                 className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700 cursor-pointer"
               />
-              <span>Override remaining loan balance from a mortgage payoff statement</span>
+              <span>{t.form.overrideBalanceLabel}</span>
             </label>
 
             {inputs.useCustomBalanceOverride && (
               <div className="mt-3 max-w-xs">
                 <NumberField
                   id="custom-remaining-balance"
-                  label="Current Payoff Balance"
+                  label={t.form.currentPayoffBalance}
                   prefix="$"
                   value={inputs.customRemainingBalance}
                   onChange={(val) => onUpdate('customRemainingBalance', val)}
                   step={1000}
-                  helperText="Replaces calculated balance; principal paid adjusts automatically"
+                  helperText={t.form.currentPayoffHelper}
                 />
               </div>
             )}
@@ -362,27 +416,27 @@ export function CalculatorForm({
           <div className="pt-4 border-t border-slate-200 space-y-4">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div>
-                <div className="text-xs text-slate-500">Monthly P&amp;I</div>
+                <div className="text-xs text-slate-500">{t.form.monthlyPI}</div>
                 <div className="mt-0.5 text-sm font-mono font-semibold text-slate-900 tabular-nums">
-                  {formatCurrency(metrics.monthlyPI)}
+                  {fmt(metrics.monthlyPI)}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">Principal Paid</div>
+                <div className="text-xs text-slate-500">{t.form.principalPaid}</div>
                 <div className="mt-0.5 text-sm font-mono font-semibold text-emerald-700 tabular-nums">
-                  {formatCurrency(metrics.totalPrincipalPaid)}
+                  {fmt(metrics.totalPrincipalPaid)}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">Accumulated Interest</div>
+                <div className="text-xs text-slate-500">{t.form.accumulatedInterest}</div>
                 <div className="mt-0.5 text-sm font-mono font-semibold text-teal-800 tabular-nums">
-                  {formatCurrency(metrics.totalInterestPaid)}
+                  {fmt(metrics.totalInterestPaid)}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">Remaining Balance</div>
+                <div className="text-xs text-slate-500">{t.form.remainingBalance}</div>
                 <div className="mt-0.5 text-sm font-mono font-semibold text-slate-900 tabular-nums">
-                  {formatCurrency(metrics.remainingBalance)}
+                  {fmt(metrics.remainingBalance)}
                 </div>
               </div>
             </div>
@@ -392,29 +446,29 @@ export function CalculatorForm({
               <div className="space-y-2 pt-2">
                 <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
                   <span className="text-slate-600">
-                    Interest share of payments made:{' '}
+                    {t.form.interestShareLabel}{' '}
                     <strong className="font-mono text-slate-900 tabular-nums">
-                      {formatPercent(metrics.interestShareOfPIPercent, 1)} interest
+                      {fmtPct(metrics.interestShareOfPIPercent, 1)} {t.form.interestWord}
                     </strong>{' '}
                     <span className="text-slate-400" aria-hidden="true">
                       ·
                     </span>{' '}
                     <span className="font-mono text-emerald-700 tabular-nums">
-                      {formatPercent(100 - metrics.interestShareOfPIPercent, 1)} principal
+                      {fmtPct(100 - metrics.interestShareOfPIPercent, 1)} {t.form.principalWord}
                     </span>
                   </span>
                   <span className="text-slate-500 tabular-nums">
-                    Adds{' '}
+                    {t.form.addsToBreakEvenPre}{' '}
                     <strong className="font-mono text-slate-900">
-                      +{formatCurrency(metrics.interestImpactOnSalePrice)}
+                      +{fmt(metrics.interestImpactOnSalePrice)}
                     </strong>{' '}
-                    to break-even price
+                    {t.form.addsToBreakEvenPost}
                   </span>
                 </div>
                 <div
                   className="h-2 w-full rounded-full overflow-hidden flex bg-slate-100"
                   role="img"
-                  aria-label="Interest versus principal split of mortgage payments made"
+                  aria-label={t.form.interestSplitAria}
                 >
                   <div
                     className="bg-teal-700 h-full transition-all duration-200"
@@ -438,9 +492,7 @@ export function CalculatorForm({
                   className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
                 >
                   <CalendarRange className="w-3.5 h-3.5" aria-hidden="true" />
-                  {showInlineAmortization
-                    ? 'Hide Amortization Schedule'
-                    : 'Generate Amortization Schedule'}
+                  {showInlineAmortization ? t.form.hideSchedule : t.form.generateSchedule}
                   {showInlineAmortization ? (
                     <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
                   ) : (
@@ -454,7 +506,7 @@ export function CalculatorForm({
                     onClick={() => onNavigateView('amortization')}
                     className="inline-flex items-center gap-1 text-slate-600 hover:text-teal-800 hover:underline transition-colors whitespace-nowrap cursor-pointer"
                   >
-                    <span>Full Chart View</span>
+                    <span>{t.form.fullChartView}</span>
                     <ExternalLink className="w-3 h-3" aria-hidden="true" />
                   </button>
                   <button
@@ -463,7 +515,7 @@ export function CalculatorForm({
                     className="inline-flex items-center gap-1 text-slate-600 hover:text-teal-800 hover:underline transition-colors whitespace-nowrap cursor-pointer"
                   >
                     <Download className="w-3 h-3" aria-hidden="true" />
-                    <span>Schedule CSV</span>
+                    <span>{t.form.scheduleCsv}</span>
                   </button>
                 </div>
               </div>
@@ -472,15 +524,15 @@ export function CalculatorForm({
                 <div className="mt-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs text-slate-600 tabular-nums">
-                      Accumulated interest through month {inputs.monthsOwned}:{' '}
+                      {interpolate(t.form.accumInterestThrough, { months: inputs.monthsOwned })}{' '}
                       <strong className="font-mono text-teal-800">
-                        {formatCurrency(metrics.totalInterestPaid)}
+                        {fmt(metrics.totalInterestPaid)}
                       </strong>
                     </span>
 
                     <div
                       role="group"
-                      aria-label="Inline amortization schedule scope"
+                      aria-label={t.form.scheduleScopeAria}
                       className="inline-flex items-center p-0.5 bg-slate-100 rounded-md"
                     >
                       <button
@@ -492,7 +544,7 @@ export function CalculatorForm({
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        Ownership ({inputs.monthsOwned} mos)
+                        {interpolate(t.form.ownershipScope, { months: inputs.monthsOwned })}
                       </button>
                       <button
                         type="button"
@@ -503,7 +555,7 @@ export function CalculatorForm({
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        Full Loan (Yearly)
+                        {t.form.fullLoanYearly}
                       </button>
                     </div>
                   </div>
@@ -514,12 +566,12 @@ export function CalculatorForm({
                         <table className="w-full text-xs">
                           <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-500">
                             <tr>
-                              <th className="py-2 px-2.5 text-left font-medium">Mo</th>
-                              <th className="py-2 px-2.5 text-right font-medium">Payment</th>
-                              <th className="py-2 px-2.5 text-right font-medium">Principal</th>
-                              <th className="py-2 px-2.5 text-right font-medium">Interest</th>
-                              <th className="py-2 px-2.5 text-right font-medium">Accum. Interest</th>
-                              <th className="py-2 px-2.5 text-right font-medium">Balance</th>
+                              <th className="py-2 px-2.5 text-left font-medium">{t.form.colMo}</th>
+                              <th className="py-2 px-2.5 text-right font-medium">{t.form.colPayment}</th>
+                              <th className="py-2 px-2.5 text-right font-medium">{t.form.colPrincipal}</th>
+                              <th className="py-2 px-2.5 text-right font-medium">{t.form.colInterest}</th>
+                              <th className="py-2 px-2.5 text-right font-medium">{t.form.colAccumInterest}</th>
+                              <th className="py-2 px-2.5 text-right font-medium">{t.form.colBalance}</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
@@ -532,19 +584,19 @@ export function CalculatorForm({
                               >
                                 <td className="px-2.5 text-left text-slate-700">{row.month}</td>
                                 <td className="px-2.5 text-right text-slate-700">
-                                  {formatCurrency(row.scheduledPayment + row.extraPrincipal)}
+                                  {fmt(row.scheduledPayment + row.extraPrincipal)}
                                 </td>
                                 <td className="px-2.5 text-right text-emerald-700">
-                                  {formatCurrency(row.principalPayment + row.extraPrincipal)}
+                                  {fmt(row.principalPayment + row.extraPrincipal)}
                                 </td>
                                 <td className="px-2.5 text-right text-slate-700">
-                                  {formatCurrency(row.interestPayment)}
+                                  {fmt(row.interestPayment)}
                                 </td>
                                 <td className="px-2.5 text-right text-teal-800 font-medium">
-                                  {formatCurrency(row.cumulativeInterest)}
+                                  {fmt(row.cumulativeInterest)}
                                 </td>
                                 <td className="px-2.5 text-right text-slate-900">
-                                  {formatCurrency(row.remainingBalance)}
+                                  {fmt(row.remainingBalance)}
                                 </td>
                               </tr>
                             ))}
@@ -552,18 +604,18 @@ export function CalculatorForm({
                         </table>
                       ) : (
                         <div className="py-6 text-center text-xs text-slate-500">
-                          Set Monthly Payments Made above 0 to view month-by-month ownership amortization.
+                          {t.form.emptyOwnershipMsg}
                         </div>
                       )
                     ) : (
                       <table className="w-full text-xs">
                         <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-500">
                           <tr>
-                            <th className="py-2 px-2.5 text-left font-medium">Year</th>
-                            <th className="py-2 px-2.5 text-right font-medium">Principal</th>
-                            <th className="py-2 px-2.5 text-right font-medium">Interest</th>
-                            <th className="py-2 px-2.5 text-right font-medium">Accum. Interest</th>
-                            <th className="py-2 px-2.5 text-right font-medium">End Balance</th>
+                            <th className="py-2 px-2.5 text-left font-medium">{t.form.colYear}</th>
+                            <th className="py-2 px-2.5 text-right font-medium">{t.form.colPrincipal}</th>
+                            <th className="py-2 px-2.5 text-right font-medium">{t.form.colInterest}</th>
+                            <th className="py-2 px-2.5 text-right font-medium">{t.form.colAccumInterest}</th>
+                            <th className="py-2 px-2.5 text-right font-medium">{t.form.colEndBalance}</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
@@ -579,19 +631,19 @@ export function CalculatorForm({
                                 }`}
                               >
                                 <td className="px-2.5 text-left font-sans text-slate-800">
-                                  Yr {row.year}
+                                  {t.form.yrPrefix} {row.year}
                                 </td>
                                 <td className="px-2.5 text-right text-emerald-700">
-                                  {formatCurrency(row.principalPaid)}
+                                  {fmt(row.principalPaid)}
                                 </td>
                                 <td className="px-2.5 text-right text-slate-700">
-                                  {formatCurrency(row.interestPaid)}
+                                  {fmt(row.interestPaid)}
                                 </td>
                                 <td className="px-2.5 text-right text-teal-800 font-medium">
-                                  {formatCurrency(row.cumulativeInterest)}
+                                  {fmt(row.cumulativeInterest)}
                                 </td>
                                 <td className="px-2.5 text-right text-slate-900">
-                                  {formatCurrency(row.endingBalance)}
+                                  {fmt(row.endingBalance)}
                                 </td>
                               </tr>
                             );
@@ -611,10 +663,10 @@ export function CalculatorForm({
       <SectionPanel
         id="section-improvements"
         stepNumber="03"
-        title="Home Improvements & Upgrades"
-        subtitle="Itemize renovations, system replacements, and permanent upgrades"
-        summaryLabel="Total upgrades"
-        summaryValue={formatCurrency(metrics.totalImprovements)}
+        title={t.form.sec3Title}
+        subtitle={t.form.sec3Subtitle}
+        summaryLabel={t.form.sec3Summary}
+        summaryValue={fmt(metrics.totalImprovements)}
       >
         <ImprovementsEditor
           items={inputs.improvements}
@@ -622,14 +674,16 @@ export function CalculatorForm({
         />
       </SectionPanel>
 
-      {/* 04. Ongoing Ownership Costs */}
+      {/* 04. Ongoing Ownership Costs (Canadian: No US PMI, Condo/Strata Fees) */}
       <SectionPanel
         id="section-carrying"
         stepNumber="04"
-        title="Ongoing Ownership & Carrying Costs"
-        subtitle="Property taxes, homeowners insurance, HOA dues, PMI, and routine upkeep"
-        summaryLabel={inputs.includeCarryingCosts ? 'Included total' : 'Excluded'}
-        summaryValue={formatCurrency(metrics.totalCarryingCosts)}
+        title={t.form.sec4Title}
+        subtitle={t.form.sec4Subtitle}
+        summaryLabel={
+          inputs.includeCarryingCosts ? t.form.sec4SummaryIncluded : t.form.sec4SummaryExcluded
+        }
+        summaryValue={fmt(metrics.totalCarryingCosts)}
       >
         <div className="pt-4 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
@@ -640,10 +694,13 @@ export function CalculatorForm({
                 onChange={(e) => onUpdate('includeCarryingCosts', e.target.checked)}
                 className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700 cursor-pointer"
               />
-              <span>Include ongoing carrying costs in break-even sale price</span>
+              <span>{t.form.includeCarryingLabel}</span>
             </label>
             <span className="text-xs font-mono text-slate-500 tabular-nums">
-              {formatCurrency(metrics.totalCarryingCosts)} over {formatMonthsAsDuration(inputs.monthsOwned)}
+              {interpolate(t.form.overDuration, {
+                amount: fmt(metrics.totalCarryingCosts),
+                duration: fmtDur(inputs.monthsOwned),
+              })}
             </span>
           </div>
 
@@ -654,81 +711,80 @@ export function CalculatorForm({
           >
             <DualModeField
               id="property-tax"
-              label="Annual Property Taxes"
+              label={t.form.propertyTaxLabel}
               mode={inputs.propertyTaxMode}
               value={inputs.propertyTaxValue}
               onModeChange={handlePropertyTaxModeChange}
               onValueChange={(val) => onUpdate('propertyTaxValue', val)}
-              percentLabel="% / yr"
-              dollarLabel="$ / yr"
+              percentLabel={`% ${t.form.perYear}`}
+              dollarLabel={`$ ${t.form.perYear}`}
               maxPercent={6}
               stepPercent={0.05}
               stepDollar={250}
-              helperText={`${formatCurrency(metrics.annualPropertyTax)}/yr · ${formatCurrency(metrics.totalPropertyTax)} paid`}
+              helperText={interpolate(t.form.propertyTaxHelper, {
+                annual: fmt(metrics.annualPropertyTax),
+                paid: fmt(metrics.totalPropertyTax),
+              })}
             />
 
             <NumberField
               id="annual-insurance"
-              label="Homeowners Insurance"
+              label={t.form.insuranceLabel}
               prefix="$"
-              suffix="/ yr"
+              suffix={t.form.perYear}
               value={inputs.annualInsurance}
               onChange={(val) => onUpdate('annualInsurance', val)}
               step={100}
-              helperText={`${formatCurrency(metrics.totalInsurance)} paid over ownership`}
+              helperText={interpolate(t.form.paidOverOwnership, {
+                amount: fmt(metrics.totalInsurance),
+              })}
             />
 
             <NumberField
-              id="monthly-hoa"
-              label="HOA / Condo Dues"
+              id="monthly-condo"
+              label={t.form.condoFeesLabel}
               prefix="$"
-              suffix="/ mo"
-              value={inputs.monthlyHoa}
-              onChange={(val) => onUpdate('monthlyHoa', val)}
+              suffix={t.form.perMonth}
+              value={inputs.monthlyCondoFees}
+              onChange={(val) => onUpdate('monthlyCondoFees', val)}
               step={25}
-              helperText={`${formatCurrency(metrics.totalHoa)} paid over ownership`}
+              helperText={interpolate(t.form.paidOverOwnership, {
+                amount: fmt(metrics.totalCondoFees),
+              })}
             />
 
             <DualModeField
               id="maintenance-cost"
-              label="Routine Maintenance & Repairs"
+              label={t.form.maintenanceLabel}
               mode={inputs.maintenanceMode}
               value={inputs.maintenanceValue}
               onModeChange={handleMaintenanceModeChange}
               onValueChange={(val) => onUpdate('maintenanceValue', val)}
-              percentLabel="% / yr"
-              dollarLabel="$ / mo"
+              percentLabel={`% ${t.form.perYear}`}
+              dollarLabel={`$ ${t.form.perMonth}`}
               maxPercent={5}
               stepPercent={0.25}
               stepDollar={50}
-              helperText={`${formatCurrency(metrics.annualMaintenance / 12)}/mo · ${formatCurrency(metrics.totalMaintenance)} paid`}
+              helperText={interpolate(t.form.maintenanceHelper, {
+                monthly: fmt(metrics.annualMaintenance / 12),
+                paid: fmt(metrics.totalMaintenance),
+              })}
             />
 
-            <NumberField
-              id="monthly-pmi"
-              label="Private Mortgage Insurance (PMI)"
-              prefix="$"
-              suffix="/ mo"
-              value={inputs.monthlyPmi}
-              onChange={(val) => onUpdate('monthlyPmi', val)}
-              step={15}
-              helperText={
-                metrics.downPaymentPercent >= 20
-                  ? 'Not typically required at 20%+ down payment'
-                  : `${formatCurrency(metrics.totalPmiPaid)} paid (${metrics.pmiMonthsCharged} mos · auto-drops at 78% LTV)`
-              }
-            />
-
-            <NumberField
-              id="other-carrying"
-              label="Other Carrying Costs"
-              prefix="$"
-              suffix="/ mo"
-              value={inputs.monthlyOtherCarrying}
-              onChange={(val) => onUpdate('monthlyOtherCarrying', val)}
-              step={25}
-              helperText={`Assessments, flood insurance, or extra utilities (${formatCurrency(metrics.totalOtherCarrying)})`}
-            />
+            <div className="sm:col-span-2">
+              <NumberField
+                id="other-carrying"
+                label={t.form.otherCarryingLabel}
+                prefix="$"
+                suffix={t.form.perMonth}
+                value={inputs.monthlyOtherCarrying}
+                onChange={(val) => onUpdate('monthlyOtherCarrying', val)}
+                step={25}
+                helperText={interpolate(t.form.otherCarryingHelper, {
+                  amount: fmt(metrics.totalOtherCarrying),
+                })}
+              />
+            </div>
           </div>
 
           {/* Optional Rent Offset */}
@@ -740,24 +796,25 @@ export function CalculatorForm({
                 onChange={(e) => onUpdate('includeRentOffset', e.target.checked)}
                 className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700 cursor-pointer"
               />
-              <span>Credit equivalent rent avoided (compare vs. renting or rental income)</span>
+              <span>{t.form.rentOffsetLabel}</span>
             </label>
 
             {inputs.includeRentOffset && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                 <NumberField
                   id="equivalent-rent"
-                  label="Monthly Equivalent Rent / Rental Income"
+                  label={t.form.rentOffsetFieldLabel}
                   prefix="$"
-                  suffix="/ mo"
+                  suffix={t.form.perMonth}
                   value={inputs.monthlyEquivalentRent}
                   onChange={(val) => onUpdate('monthlyEquivalentRent', val)}
                   step={100}
-                  helperText={`Reduces required break-even net by ${formatCurrency(metrics.rentOffsetCredit)}`}
+                  helperText={interpolate(t.form.rentOffsetHelper, {
+                    amount: fmt(metrics.rentOffsetCredit),
+                  })}
                 />
                 <p className="text-xs text-slate-500 leading-relaxed pb-2">
-                  Useful if you lived in the home instead of paying rent, or collected monthly rent
-                  from tenants on an investment property.
+                  {t.form.rentOffsetNote}
                 </p>
               </div>
             )}
@@ -765,17 +822,19 @@ export function CalculatorForm({
         </div>
       </SectionPanel>
 
-      {/* 05. Selling Costs, Profit Target & Taxes */}
+      {/* 05. Selling Costs, Profit Target & CRA Taxes */}
       <SectionPanel
         id="section-selling"
         stepNumber="05"
-        title="Selling Costs, Profit Margin & Taxes"
-        subtitle="Agent commissions, transfer taxes, target profit margin on investment, and capital gains"
-        summaryLabel={inputs.targetProfitMarginPercent > 0 ? 'Target profit' : 'Est. selling fees'}
+        title={t.form.sec5Title}
+        subtitle={t.form.sec5Subtitle}
+        summaryLabel={
+          inputs.targetProfitMarginPercent > 0 ? t.form.sec5SummaryProfit : t.form.sec5SummaryFees
+        }
         summaryValue={
           inputs.targetProfitMarginPercent > 0
-            ? `+${formatCurrency(metrics.targetProfitDollar)}`
-            : formatCurrency(metrics.fullBreakEvenDetails.totalSellingCosts)
+            ? `+${fmt(metrics.targetProfitDollar)}`
+            : fmt(metrics.fullBreakEvenDetails.totalSellingCosts)
         }
       >
         <div className="pt-4 space-y-5">
@@ -786,7 +845,7 @@ export function CalculatorForm({
                 htmlFor="target-profit-margin"
                 className="text-sm font-medium text-slate-800"
               >
-                Target Profit Margin (% of Total Investment)
+                {t.form.targetProfitMarginLabel}
               </label>
               <div className="flex items-center gap-1 text-xs">
                 {PROFIT_MARGIN_QUICK_OPTIONS.map((pct) => (
@@ -815,7 +874,11 @@ export function CalculatorForm({
                   min={0}
                   max={200}
                   step={0.5}
-                  value={Number.isFinite(inputs.targetProfitMarginPercent) ? inputs.targetProfitMarginPercent : 0}
+                  value={
+                    Number.isFinite(inputs.targetProfitMarginPercent)
+                      ? inputs.targetProfitMarginPercent
+                      : 0
+                  }
                   onChange={(e) => {
                     const parsed = parseFloat(e.target.value);
                     onUpdate(
@@ -833,19 +896,20 @@ export function CalculatorForm({
               <div className="text-xs text-slate-600 leading-relaxed tabular-nums">
                 {inputs.targetProfitMarginPercent > 0 ? (
                   <>
-                    Adds{' '}
+                    {t.form.targetProfitAddsPre}{' '}
                     <strong className="font-mono text-emerald-700">
-                      +{formatCurrency(metrics.targetProfitDollar)}
+                      +{fmt(metrics.targetProfitDollar)}
                     </strong>{' '}
-                    net profit on your {formatCurrency(metrics.totalCashInvestedFull)} investment
-                    {' '}→{' '}
+                    {interpolate(t.form.targetProfitAddsMid, {
+                      invested: fmt(metrics.totalCashInvestedFull),
+                    })}{' '}
                     <strong className="font-mono text-slate-900">
-                      {formatCurrency(metrics.targetSalePrice)}
-                    </strong>{' '}
-                    sale price.
+                      {fmt(metrics.targetSalePrice)}
+                    </strong>
+                    {t.form.targetProfitAddsPost ? ` ${t.form.targetProfitAddsPost}` : '.'}
                   </>
                 ) : (
-                  <>Set to 0% for pure break-even, or add a percentage return above total investment.</>
+                  <>{t.form.targetProfitZeroHint}</>
                 )}
               </div>
             </div>
@@ -854,70 +918,68 @@ export function CalculatorForm({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <NumberField
               id="listing-agent-pct"
-              label="Listing Agent Commission"
+              label={t.form.listingAgentLabel}
               suffix="%"
               value={inputs.listingAgentPercent}
               onChange={(val) => onUpdate('listingAgentPercent', val)}
               max={10}
               step={0.25}
-              helperText={`${formatCurrency(
+              helperText={`${fmt(
                 metrics.targetSalePrice * (inputs.listingAgentPercent / 100)
-              )} at ${inputs.targetProfitMarginPercent > 0 ? 'target price' : 'break-even'}`}
+              )} ${inputs.targetProfitMarginPercent > 0 ? t.form.atTargetPrice : t.form.atBreakEven}`}
             />
 
             <NumberField
               id="buyer-agent-pct"
-              label="Buyer Agent Commission"
+              label={t.form.buyerAgentLabel}
               suffix="%"
               value={inputs.buyerAgentPercent}
               onChange={(val) => onUpdate('buyerAgentPercent', val)}
               max={10}
               step={0.25}
-              helperText={`${formatCurrency(
+              helperText={`${fmt(
                 metrics.targetSalePrice * (inputs.buyerAgentPercent / 100)
-              )} at ${inputs.targetProfitMarginPercent > 0 ? 'target price' : 'break-even'}`}
+              )} ${inputs.targetProfitMarginPercent > 0 ? t.form.atTargetPrice : t.form.atBreakEven}`}
             />
 
             <NumberField
               id="seller-closing-pct"
-              label="Transfer Taxes, Title & Escrow"
+              label={t.form.sellerClosingPctLabel}
               suffix="%"
               value={inputs.sellerClosingPercent}
               onChange={(val) => onUpdate('sellerClosingPercent', val)}
               max={10}
-              step={0.25}
-              helperText={`${formatCurrency(
-                metrics.targetSaleDetails.sellerClosingPercentCost
-              )} (${formatPercent(metrics.totalSellingPercent, 2)} total % fees)`}
+              step={0.05}
+              helperText={`${fmt(metrics.targetSaleDetails.sellerClosingPercentCost)} ${interpolate(
+                t.form.totalPctFees,
+                { pct: fmtPct(metrics.totalSellingPercent, 2) }
+              )}`}
             />
 
             <NumberField
               id="fixed-selling-costs"
-              label="Fixed Selling & Prep Costs"
+              label={t.form.fixedSellingLabel}
               prefix="$"
               value={inputs.fixedSellingCosts}
               onChange={(val) => onUpdate('fixedSellingCosts', val)}
               step={500}
-              helperText="Staging, pre-listing repairs, attorney, seller concessions, moving"
+              helperText={t.form.fixedSellingHelper}
             />
           </div>
 
-          {/* Tax Filing Status */}
+          {/* CRA Tax Classification */}
           <div className="pt-4 border-t border-slate-100 space-y-4">
             <div className="space-y-2">
-              <div className="text-sm font-medium text-slate-700">
-                Capital Gains Tax Status
-              </div>
+              <div className="text-sm font-medium text-slate-700">{t.form.taxStatusLabel}</div>
               <div
                 role="group"
-                aria-label="Capital gains tax status"
-                className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1 bg-slate-100 rounded-lg"
+                aria-label={t.form.taxStatusAria}
+                className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg"
               >
                 {(
                   [
-                    { id: 'primary_single', label: 'Primary · Single ($250k)' },
-                    { id: 'primary_married', label: 'Primary · Married ($500k)' },
-                    { id: 'investment', label: 'Investment (No Exclusion)' },
+                    { id: 'principal_residence', label: t.form.taxPrincipalResidence },
+                    { id: 'investment', label: t.form.taxInvestmentProperty },
                   ] as { id: TaxFilingStatus; label: string }[]
                 ).map((opt) => (
                   <button
@@ -938,34 +1000,39 @@ export function CalculatorForm({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 items-start">
               <NumberField
-                id="cap-gains-rate"
-                label="Effective Capital Gains Tax Rate"
+                id="marginal-tax-rate"
+                label={t.form.marginalTaxRateLabel}
                 suffix="%"
-                value={inputs.capitalGainsTaxRate}
-                onChange={(val) => onUpdate('capitalGainsTaxRate', val)}
-                max={50}
+                value={inputs.marginalTaxRate}
+                onChange={(val) => onUpdate('marginalTaxRate', val)}
+                max={60}
                 step={1}
-                helperText="Combined federal + state rate on gains above exclusion"
+                disabled={inputs.taxStatus === 'principal_residence'}
+                helperText={interpolate(t.form.marginalTaxRateHelper, {
+                  effective: fmtPct(effectiveGainRate, 1),
+                })}
               />
 
-              <div className="pt-1 sm:pt-6 text-xs text-slate-600 leading-relaxed space-y-1">
+              <div className="pt-1 sm:pt-6 text-xs text-slate-600 leading-relaxed space-y-1.5">
                 <div>
-                  Adjusted IRS Cost Basis:{' '}
+                  {t.form.craAcbLabel}{' '}
                   <span className="font-mono font-medium text-slate-900 tabular-nums">
-                    {formatCurrency(metrics.adjustedTaxBasis)}
+                    {fmt(metrics.adjustedCostBase)}
                   </span>
                 </div>
-                {inputs.taxStatus !== 'investment' && inputs.monthsOwned < 24 ? (
-                  <p className="text-amber-700 font-medium">
-                    Owned under 24 months: Section 121 exclusion does not apply yet ($0 excluded).
-                  </p>
+                {inputs.taxStatus === 'principal_residence' ? (
+                  <>
+                    <p className="text-emerald-700 font-medium">{t.form.craExemptActive}</p>
+                    {inputs.monthsOwned > 0 && inputs.monthsOwned < 12 && (
+                      <p className="text-amber-700 font-medium">{t.form.craFlippingWarning}</p>
+                    )}
+                  </>
                 ) : (
-                  <div>
-                    Active Tax Exclusion:{' '}
-                    <span className="font-mono font-medium text-slate-900 tabular-nums">
-                      {formatCurrency(metrics.taxExclusionAmount)}
-                    </span>
-                  </div>
+                  <p className="text-slate-600">
+                    {interpolate(t.form.craInclusionSummary, {
+                      effective: fmtPct(effectiveGainRate, 1),
+                    })}
+                  </p>
                 )}
               </div>
             </div>

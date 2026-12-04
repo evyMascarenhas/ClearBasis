@@ -3,6 +3,7 @@ import {
   AmortizationYearRow,
   BreakEvenMetrics,
   CalculatorInputs,
+  Locale,
   PresetScenario,
   SaleSimulationResult,
 } from '../types/calculator';
@@ -10,14 +11,29 @@ import {
 const clampMin = (val: number, min = 0): number => (Number.isFinite(val) ? Math.max(min, val) : min);
 
 /**
- * Standard fixed-rate monthly principal & interest payment.
+ * Canadian fixed-rate mortgages compound semi-annually by federal law (Interest Act).
+ * Effective monthly rate = (1 + r / 2)^(1/6) - 1
  */
-export function calculateMonthlyPI(loanAmount: number, annualRatePercent: number, termYears: number): number {
+export function getCanadianMonthlyRate(annualRatePercent: number): number {
+  const nominal = clampMin(annualRatePercent, 0) / 100;
+  if (nominal === 0) return 0;
+  return Math.pow(1 + nominal / 2, 1 / 6) - 1;
+}
+
+/**
+ * Standard Canadian fixed-rate monthly principal & interest payment
+ * using semi-annual compounding.
+ */
+export function calculateMonthlyPI(
+  loanAmount: number,
+  annualRatePercent: number,
+  amortizationYears: number
+): number {
   const principal = clampMin(loanAmount, 0);
-  const totalMonths = Math.max(1, Math.round(clampMin(termYears, 1) * 12));
+  const totalMonths = Math.max(1, Math.round(clampMin(amortizationYears, 1) * 12));
   if (principal <= 0) return 0;
 
-  const monthlyRate = clampMin(annualRatePercent, 0) / 100 / 12;
+  const monthlyRate = getCanadianMonthlyRate(annualRatePercent);
   if (monthlyRate === 0) {
     return principal / totalMonths;
   }
@@ -27,20 +43,30 @@ export function calculateMonthlyPI(loanAmount: number, annualRatePercent: number
 }
 
 /**
+ * CMHC Mortgage Default Insurance premium rate (Canada, up to $1.5M purchase price).
+ * Returns % of base mortgage amount.
+ */
+export function getCmhcRatePercent(purchasePrice: number, downPaymentPercent: number): number {
+  if (purchasePrice <= 0 || purchasePrice >= 1500000) return 0;
+  if (downPaymentPercent >= 20) return 0;
+  if (downPaymentPercent >= 15) return 2.8;
+  if (downPaymentPercent >= 10) return 3.1;
+  return 4.0;
+}
+
+/**
  * Solves exact sale price S required so that after % selling costs, fixed selling costs,
- * and potential capital gains tax, net proceeds cover `targetNetBeforeTaxAndSelling`.
+ * and potential CRA capital gains tax, net proceeds cover `targetNetRequired`.
  *
  * Math proof:
- * Let c = totalSellingPercent / 100, F = fixedSellingCosts, t = capGainsRate / 100.
+ * Let c = totalSellingPercent / 100, F = fixedSellingCosts, t = effectiveCapGainsRate / 100.
+ * (For CRA non-principal residence, t = marginalTaxRate / 100 * 0.50; for principal residence, t = 0.)
  * Let N(S) = S * (1 - c) - F be net proceeds after selling expenses (before mortgage payoff & tax).
- * Without cap gains tax, we need N(S) = targetNet.
- * Taxable gain = max(0, N(S) - (taxBasis + exclusion)).
- * If targetNet <= taxBasis + exclusion OR t == 0:
- *   Tax = 0, so N* = targetNet.
+ * If targetNetRequired <= adjustedCostBase OR t == 0:
+ *   Tax = 0, so N* = targetNetRequired.
  * Else:
- *   N* - t * (N* - (taxBasis + exclusion)) = targetNet
- *   N* * (1 - t) = targetNet - t * (taxBasis + exclusion)
- *   N* = (targetNet - t * (taxBasis + exclusion)) / (1 - t)
+ *   N* - t * (N* - adjustedCostBase) = targetNetRequired
+ *   N* = (targetNetRequired - t * adjustedCostBase) / (1 - t)
  * Finally:
  *   S* = (N* + F) / (1 - c)
  */
@@ -48,24 +74,22 @@ export function solveBreakEvenSalePrice(params: {
   targetNetRequired: number;
   totalSellingPercent: number;
   fixedSellingCosts: number;
-  adjustedTaxBasis: number;
-  taxExclusion: number;
-  capitalGainsTaxRate: number;
+  adjustedCostBase: number;
+  effectiveCapitalGainsTaxRate: number;
 }): number {
   const {
     targetNetRequired,
     totalSellingPercent,
     fixedSellingCosts,
-    adjustedTaxBasis,
-    taxExclusion,
-    capitalGainsTaxRate,
+    adjustedCostBase,
+    effectiveCapitalGainsTaxRate,
   } = params;
 
   const c = Math.min(0.95, clampMin(totalSellingPercent, 0) / 100);
-  const t = Math.min(0.9, clampMin(capitalGainsTaxRate, 0) / 100);
+  const t = Math.min(0.9, clampMin(effectiveCapitalGainsTaxRate, 0) / 100);
   const F = clampMin(fixedSellingCosts, 0);
   const netNeeded = clampMin(targetNetRequired, 0);
-  const taxFreeCeiling = clampMin(adjustedTaxBasis, 0) + clampMin(taxExclusion, 0);
+  const taxFreeCeiling = clampMin(adjustedCostBase, 0);
 
   let requiredNetBeforeTax = netNeeded;
   if (t > 0 && netNeeded > taxFreeCeiling) {
@@ -76,7 +100,7 @@ export function solveBreakEvenSalePrice(params: {
 }
 
 /**
- * Evaluates full financial outcome for any given sale price S.
+ * Evaluates full financial outcome for any given sale price S under Canadian CRA rules.
  */
 export function evaluateSalePrice(
   salePriceInput: number,
@@ -88,9 +112,9 @@ export function evaluateSalePrice(
     sellerClosingPercent: number;
     fixedSellingCosts: number;
     remainingBalance: number;
-    adjustedTaxBasis: number;
-    taxExclusion: number;
-    capitalGainsTaxRate: number;
+    adjustedCostBase: number;
+    isPrincipalResidenceExempt: boolean;
+    marginalTaxRate: number;
     totalCashOutOfPocket: number;
     rentOffsetCredit: number;
   }
@@ -107,9 +131,12 @@ export function evaluateSalePrice(
   const netSaleAfterSellingCosts = salePrice - totalSellingCosts;
   const netProceedsBeforeTax = netSaleAfterSellingCosts - params.remainingBalance;
 
-  const rawCapitalGain = netSaleAfterSellingCosts - params.adjustedTaxBasis;
-  const taxableCapitalGain = Math.max(0, rawCapitalGain - params.taxExclusion);
-  const estimatedCapitalGainsTax = taxableCapitalGain * (clampMin(params.capitalGainsTaxRate) / 100);
+  const capitalGainBeforeInclusion = Math.max(0, netSaleAfterSellingCosts - params.adjustedCostBase);
+  const taxableCapitalGain = params.isPrincipalResidenceExempt
+    ? 0
+    : capitalGainBeforeInclusion * 0.5;
+  const estimatedCapitalGainsTax =
+    taxableCapitalGain * (clampMin(params.marginalTaxRate, 0) / 100);
 
   const cashAtClosingAfterTax = netProceedsBeforeTax - estimatedCapitalGainsTax;
 
@@ -137,8 +164,8 @@ export function evaluateSalePrice(
     totalSellingCosts,
     mortgagePayoff: params.remainingBalance,
     netProceedsBeforeTax,
-    adjustedTaxBasis: params.adjustedTaxBasis,
-    taxExclusionApplied: params.taxExclusion,
+    adjustedCostBase: params.adjustedCostBase,
+    capitalGainBeforeInclusion,
     taxableCapitalGain,
     estimatedCapitalGainsTax,
     cashAtClosingAfterTax,
@@ -152,15 +179,9 @@ export function evaluateSalePrice(
   };
 }
 
-function getTaxExclusion(taxStatus: CalculatorInputs['taxStatus'], monthsOwned: number): number {
-  if (taxStatus === 'investment') return 0;
-  // IRS Section 121 requires 24 months ownership & residency
-  if (monthsOwned < 24) return 0;
-  return taxStatus === 'primary_married' ? 500000 : 250000;
-}
-
 /**
- * Computes full mortgage amortization, carrying costs, break-even thresholds, and multi-year projections.
+ * Computes full Canadian mortgage amortization (semi-annual compounding + CMHC),
+ * carrying costs, CRA capital gains, break-even thresholds, and multi-year projections.
  */
 export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMetrics {
   const purchasePrice = clampMin(inputs.purchasePrice, 0);
@@ -171,16 +192,22 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
       : Math.min(purchasePrice, clampMin(inputs.downPaymentValue, 0));
 
   const downPaymentPercent = purchasePrice > 0 ? (downPaymentDollar / purchasePrice) * 100 : 0;
-  const loanAmount = clampMin(purchasePrice - downPaymentDollar, 0);
+  const baseLoanAmount = clampMin(purchasePrice - downPaymentDollar, 0);
+
+  const cmhcRatePercent = inputs.includeCmhcInsurance
+    ? getCmhcRatePercent(purchasePrice, downPaymentPercent)
+    : 0;
+  const cmhcInsuranceAmount = baseLoanAmount * (cmhcRatePercent / 100);
+  const loanAmount = baseLoanAmount + cmhcInsuranceAmount;
 
   const buyerClosingDollar =
     inputs.buyerClosingMode === 'percent'
       ? purchasePrice * (clampMin(inputs.buyerClosingValue, 0) / 100)
       : clampMin(inputs.buyerClosingValue, 0);
 
-  const loanTermYears = Math.max(1, Math.min(50, Math.round(clampMin(inputs.loanTermYears, 1))));
+  const loanTermYears = Math.max(1, Math.min(40, Math.round(clampMin(inputs.loanTermYears, 1))));
   const totalLoanMonths = loanTermYears * 12;
-  const monthlyRate = clampMin(inputs.interestRate, 0) / 100 / 12;
+  const monthlyRate = getCanadianMonthlyRate(inputs.interestRate);
   const monthlyPI = calculateMonthlyPI(loanAmount, inputs.interestRate, loanTermYears);
 
   const monthsOwned = Math.max(0, Math.round(clampMin(inputs.monthsOwned, 0)));
@@ -196,8 +223,7 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
       : clampMin(inputs.propertyTaxValue, 0);
 
   const annualInsurance = clampMin(inputs.annualInsurance, 0);
-  const monthlyHoa = clampMin(inputs.monthlyHoa, 0);
-  const monthlyPmiInput = clampMin(inputs.monthlyPmi, 0);
+  const monthlyCondoFees = clampMin(inputs.monthlyCondoFees, 0);
 
   const annualMaintenance =
     inputs.maintenanceMode === 'percent'
@@ -205,10 +231,10 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
       : clampMin(inputs.maintenanceValue, 0) * 12;
 
   const monthlyOtherCarrying = clampMin(inputs.monthlyOtherCarrying, 0);
-  const monthlyNonPmiCarrying =
+  const monthlyCarrying =
     annualPropertyTax / 12 +
     annualInsurance / 12 +
-    monthlyHoa +
+    monthlyCondoFees +
     annualMaintenance / 12 +
     monthlyOtherCarrying;
 
@@ -218,22 +244,22 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     clampMin(inputs.sellerClosingPercent);
 
   const fixedSellingCosts = clampMin(inputs.fixedSellingCosts, 0);
-  const adjustedTaxBasis = purchasePrice + buyerClosingDollar + totalImprovements;
+  const adjustedCostBase = purchasePrice + buyerClosingDollar + totalImprovements;
 
-  // Simulate full schedule up to max(monthsOwned, totalLoanMonths) capped at 600 months
-  const simulationMonths = Math.min(600, Math.max(monthsOwned, Math.min(totalLoanMonths, 360)));
+  const isPrincipalResidenceExempt = inputs.taxStatus === 'principal_residence';
+  const effectiveCapitalGainsTaxRate = isPrincipalResidenceExempt
+    ? 0
+    : clampMin(inputs.marginalTaxRate, 0) * 0.5;
+
+  // Simulate full schedule up to max(monthsOwned, totalLoanMonths) capped at 480 months
+  const simulationMonths = Math.min(480, Math.max(monthsOwned, Math.min(totalLoanMonths, 360)));
   const monthlySchedule: AmortizationMonth[] = [];
 
   let balance = loanAmount;
   let cumulativePrincipal = 0;
   let cumulativeInterest = 0;
-  let cumulativePmi = 0;
-  let pmiMonthsChargedAtOwned = 0;
   let actualPaymentsMade = 0;
 
-  // Apply lump-sum principal evenly or at current period:
-  // Standard model: apply lump sum immediately at end of owned period (or month 1 if owned >= 1)
-  // For clean schedule accuracy, if monthsOwned === 0, lumpSum reduces balance directly.
   const lumpSumAppliedMonth = monthsOwned > 0 ? Math.min(monthsOwned, 12) : 0;
 
   if (lumpSumAppliedMonth === 0 && lumpSumPrincipal > 0 && balance > 0) {
@@ -247,18 +273,8 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     let scheduledPrincipal = 0;
     let extraPrincipal = 0;
     let scheduledPayment = 0;
-    let pmiPayment = 0;
 
     if (balance > 0.005) {
-      // PMI applies only while LTV > 78% of original purchase price
-      if (monthlyPmiInput > 0 && purchasePrice > 0 && balance / purchasePrice > 0.78) {
-        pmiPayment = monthlyPmiInput;
-        cumulativePmi += pmiPayment;
-        if (m <= monthsOwned) {
-          pmiMonthsChargedAtOwned += 1;
-        }
-      }
-
       interestPayment = balance * monthlyRate;
       const basePayment = Math.min(monthlyPI, balance + interestPayment);
       scheduledPayment = basePayment;
@@ -292,20 +308,17 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
       principalPayment: scheduledPrincipal,
       interestPayment,
       extraPrincipal,
-      pmiPayment,
       remainingBalance: balance,
       cumulativePrincipal,
       cumulativeInterest,
-      cumulativePmi,
     });
   }
 
   // Extract state at `monthsOwned`
   const ownedSnap = monthsOwned > 0 ? monthlySchedule[monthsOwned - 1] : null;
-  let totalInterestPaid = ownedSnap ? ownedSnap.cumulativeInterest : 0;
+  const totalInterestPaid = ownedSnap ? ownedSnap.cumulativeInterest : 0;
   let totalPrincipalPaid = ownedSnap ? ownedSnap.cumulativePrincipal : cumulativePrincipal;
   let remainingBalance = ownedSnap ? ownedSnap.remainingBalance : balance;
-  const totalPmiPaid = ownedSnap ? ownedSnap.cumulativePmi : 0;
 
   if (inputs.useCustomBalanceOverride) {
     remainingBalance = clampMin(inputs.customRemainingBalance, 0);
@@ -321,11 +334,11 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
   const yearsOwned = monthsOwned / 12;
   const totalPropertyTax = annualPropertyTax * yearsOwned;
   const totalInsurance = annualInsurance * yearsOwned;
-  const totalHoa = monthlyHoa * monthsOwned;
+  const totalCondoFees = monthlyCondoFees * monthsOwned;
   const totalMaintenance = annualMaintenance * yearsOwned;
   const totalOtherCarrying = monthlyOtherCarrying * monthsOwned;
   const totalCarryingCosts =
-    totalPropertyTax + totalInsurance + totalHoa + totalMaintenance + totalOtherCarrying + totalPmiPaid;
+    totalPropertyTax + totalInsurance + totalCondoFees + totalMaintenance + totalOtherCarrying;
 
   const activeCarryingCosts = inputs.includeCarryingCosts ? totalCarryingCosts : 0;
   const rentOffsetCredit = inputs.includeRentOffset
@@ -337,14 +350,9 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     downPaymentDollar + buyerClosingDollar + totalPIPaid + totalImprovements;
   const totalCashInvestedFull = totalCashInvestedCapitalOnly + activeCarryingCosts;
 
-  const taxExclusionAmount = getTaxExclusion(inputs.taxStatus, monthsOwned);
-
   const targetProfitMarginPercent = clampMin(inputs.targetProfitMarginPercent, 0);
   const targetProfitDollar = totalCashInvestedFull * (targetProfitMarginPercent / 100);
 
-  // Target net before selling costs & tax:
-  // Must pay off remainingBalance AND return totalCashInvested (minus rentOffsetCredit)
-  // Notice: remainingBalance + downPayment + totalPrincipalPaid == purchasePrice (when no custom override > loan)
   const fullTargetNet = clampMin(remainingBalance + totalCashInvestedFull - rentOffsetCredit, 0);
   const profitTargetNet = clampMin(
     remainingBalance + totalCashInvestedFull + targetProfitDollar - rentOffsetCredit,
@@ -357,9 +365,8 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     targetNetRequired: fullTargetNet,
     totalSellingPercent,
     fixedSellingCosts,
-    adjustedTaxBasis,
-    taxExclusion: taxExclusionAmount,
-    capitalGainsTaxRate: inputs.capitalGainsTaxRate,
+    adjustedCostBase,
+    effectiveCapitalGainsTaxRate,
   });
 
   const targetSalePrice =
@@ -368,9 +375,8 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
           targetNetRequired: profitTargetNet,
           totalSellingPercent,
           fixedSellingCosts,
-          adjustedTaxBasis,
-          taxExclusion: taxExclusionAmount,
-          capitalGainsTaxRate: inputs.capitalGainsTaxRate,
+          adjustedCostBase,
+          effectiveCapitalGainsTaxRate,
         })
       : fullBreakEvenPrice;
 
@@ -378,18 +384,16 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     targetNetRequired: capitalTargetNet,
     totalSellingPercent,
     fixedSellingCosts,
-    adjustedTaxBasis,
-    taxExclusion: taxExclusionAmount,
-    capitalGainsTaxRate: inputs.capitalGainsTaxRate,
+    adjustedCostBase,
+    effectiveCapitalGainsTaxRate,
   });
 
   const walkAwayPrice = solveBreakEvenSalePrice({
     targetNetRequired: walkAwayTargetNet,
     totalSellingPercent,
     fixedSellingCosts,
-    adjustedTaxBasis,
-    taxExclusion: taxExclusionAmount,
-    capitalGainsTaxRate: inputs.capitalGainsTaxRate,
+    adjustedCostBase,
+    effectiveCapitalGainsTaxRate,
   });
 
   const evalShared = {
@@ -400,9 +404,9 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     sellerClosingPercent: inputs.sellerClosingPercent,
     fixedSellingCosts,
     remainingBalance,
-    adjustedTaxBasis,
-    taxExclusion: taxExclusionAmount,
-    capitalGainsTaxRate: inputs.capitalGainsTaxRate,
+    adjustedCostBase,
+    isPrincipalResidenceExempt,
+    marginalTaxRate: inputs.marginalTaxRate,
   };
 
   const fullBreakEvenDetails = evaluateSalePrice(fullBreakEvenPrice, {
@@ -443,11 +447,8 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
 
     const last = slice[slice.length - 1];
     const monthsAtYearEnd = last.month;
-    const yearTaxExcl = getTaxExclusion(inputs.taxStatus, monthsAtYearEnd);
 
-    const carryingAtYearEnd = inputs.includeCarryingCosts
-      ? monthlyNonPmiCarrying * monthsAtYearEnd + last.cumulativePmi
-      : 0;
+    const carryingAtYearEnd = inputs.includeCarryingCosts ? monthlyCarrying * monthsAtYearEnd : 0;
     const rentOffsetAtYearEnd = inputs.includeRentOffset
       ? clampMin(inputs.monthlyEquivalentRent, 0) * monthsAtYearEnd
       : 0;
@@ -464,27 +465,24 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
       targetNetRequired: clampMin(last.remainingBalance + cashFullAtYearEnd - rentOffsetAtYearEnd, 0),
       totalSellingPercent,
       fixedSellingCosts,
-      adjustedTaxBasis,
-      taxExclusion: yearTaxExcl,
-      capitalGainsTaxRate: inputs.capitalGainsTaxRate,
+      adjustedCostBase,
+      effectiveCapitalGainsTaxRate,
     });
 
     const capitalBreakEvenAtYearEnd = solveBreakEvenSalePrice({
       targetNetRequired: clampMin(last.remainingBalance + cashCapAtYearEnd, 0),
       totalSellingPercent,
       fixedSellingCosts,
-      adjustedTaxBasis,
-      taxExclusion: yearTaxExcl,
-      capitalGainsTaxRate: inputs.capitalGainsTaxRate,
+      adjustedCostBase,
+      effectiveCapitalGainsTaxRate,
     });
 
     const walkAwayAtYearEnd = solveBreakEvenSalePrice({
       targetNetRequired: last.remainingBalance,
       totalSellingPercent,
       fixedSellingCosts,
-      adjustedTaxBasis,
-      taxExclusion: yearTaxExcl,
-      capitalGainsTaxRate: inputs.capitalGainsTaxRate,
+      adjustedCostBase,
+      effectiveCapitalGainsTaxRate,
     });
 
     yearlyProjection.push({
@@ -493,7 +491,6 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
       totalPayment: slice.reduce((s, r) => s + r.scheduledPayment + r.extraPrincipal, 0),
       principalPaid: slice.reduce((s, r) => s + r.principalPayment + r.extraPrincipal, 0),
       interestPaid: slice.reduce((s, r) => s + r.interestPayment, 0),
-      pmiPaid: slice.reduce((s, r) => s + r.pmiPayment, 0),
       endingBalance: last.remainingBalance,
       cumulativePrincipal: last.cumulativePrincipal,
       cumulativeInterest: last.cumulativeInterest,
@@ -507,6 +504,9 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     purchasePrice,
     downPaymentDollar,
     downPaymentPercent,
+    baseLoanAmount,
+    cmhcRatePercent,
+    cmhcInsuranceAmount,
     loanAmount,
     buyerClosingDollar,
     monthlyPI,
@@ -518,13 +518,11 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     interestShareOfPIPercent,
     interestImpactOnSalePrice,
     remainingBalance,
-    totalPmiPaid,
-    pmiMonthsCharged: pmiMonthsChargedAtOwned,
     totalImprovements,
     annualPropertyTax,
     totalPropertyTax,
     totalInsurance,
-    totalHoa,
+    totalCondoFees,
     annualMaintenance,
     totalMaintenance,
     totalOtherCarrying,
@@ -534,8 +532,9 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
     totalSellingPercent,
     totalCashInvestedFull,
     totalCashInvestedCapitalOnly,
-    adjustedTaxBasis,
-    taxExclusionAmount,
+    adjustedCostBase,
+    effectiveCapitalGainsTaxRate,
+    isPrincipalResidenceExempt,
     targetProfitMarginPercent,
     targetProfitDollar,
     targetSalePrice,
@@ -552,294 +551,448 @@ export function calculateBreakEvenMetrics(inputs: CalculatorInputs): BreakEvenMe
 }
 
 export const DEFAULT_INPUTS: CalculatorInputs = {
-  purchasePrice: 485000,
+  purchasePrice: 650000,
   downPaymentMode: 'percent',
   downPaymentValue: 20,
+  includeCmhcInsurance: true,
   buyerClosingMode: 'percent',
-  buyerClosingValue: 3,
-  interestRate: 6.5,
-  loanTermYears: 30,
+  buyerClosingValue: 2.0, // Land transfer / Welcome tax + legal/notary + inspection
+  interestRate: 4.95,
+  loanTermYears: 25,
 
   monthsOwned: 36,
   extraMonthlyPrincipal: 0,
   lumpSumPrincipal: 0,
   useCustomBalanceOverride: false,
-  customRemainingBalance: 373000,
+  customRemainingBalance: 482000,
 
   improvements: [
-    { id: 'imp-1', name: 'Kitchen Counters & Appliances', category: 'Kitchen & Bath', cost: 18500 },
-    { id: 'imp-2', name: 'Hardwood Refinishing', category: 'Flooring & Interior', cost: 6800 },
-    { id: 'imp-3', name: 'HVAC Heat Pump Upgrade', category: 'Systems & Mechanical', cost: 9200 },
+    { id: 'imp-1', name: 'Kitchen Counters & Appliances', category: 'kitchen_bath', cost: 22000 },
+    { id: 'imp-2', name: 'Hardwood Refinishing', category: 'flooring_interior', cost: 7500 },
+    { id: 'imp-3', name: 'Cold-Climate Heat Pump', category: 'systems_mechanical', cost: 11500 },
   ],
 
   includeCarryingCosts: true,
   propertyTaxMode: 'percent',
-  propertyTaxValue: 1.15,
-  annualInsurance: 1950,
-  monthlyHoa: 85,
-  monthlyPmi: 0,
+  propertyTaxValue: 0.9,
+  annualInsurance: 1850,
+  monthlyCondoFees: 0,
   maintenanceMode: 'dollar',
-  maintenanceValue: 200,
+  maintenanceValue: 225,
   monthlyOtherCarrying: 0,
   includeRentOffset: false,
-  monthlyEquivalentRent: 2600,
+  monthlyEquivalentRent: 2800,
 
-  listingAgentPercent: 2.5,
-  buyerAgentPercent: 2.5,
-  sellerClosingPercent: 1.5,
-  fixedSellingCosts: 4500,
-  taxStatus: 'primary_married',
-  capitalGainsTaxRate: 15,
+  listingAgentPercent: 2.0,
+  buyerAgentPercent: 2.0,
+  sellerClosingPercent: 0.55, // GST/HST/QST on brokerage commission
+  fixedSellingCosts: 4200, // Legal/notary, mortgage discharge, staging
+  taxStatus: 'principal_residence',
+  marginalTaxRate: 43,
   targetProfitMarginPercent: 0,
 };
 
 export const PRESET_SCENARIOS: PresetScenario[] = [
   {
     id: 'suburban',
-    label: 'Suburban Home',
-    summary: '$485k purchase · 6.5% · 3 yrs',
+    label: { en: 'Suburban Home', fr: 'Maison de banlieue' },
+    summary: {
+      en: '$650k · 20% down · 4.95% · 25y · 3 yrs',
+      fr: '650 k$ · 20 % · 4,95 % · 25 ans · 3 ans',
+    },
     inputs: DEFAULT_INPUTS,
+    improvementNames: {
+      en: {
+        'imp-1': 'Kitchen Counters & Appliances',
+        'imp-2': 'Hardwood Refinishing',
+        'imp-3': 'Cold-Climate Heat Pump',
+      },
+      fr: {
+        'imp-1': 'Comptoirs de cuisine et électros',
+        'imp-2': 'Sablage de planchers bois franc',
+        'imp-3': 'Thermopompe grand froid',
+      },
+    },
   },
   {
-    id: 'starter',
-    label: 'Starter Condo',
-    summary: '$310k purchase · 10% down · PMI & HOA',
+    id: 'condo',
+    label: { en: 'Urban Condo', fr: 'Condo urbain' },
+    summary: {
+      en: '$480k · 10% down (+CMHC) · Condo fees',
+      fr: '480 k$ · 10 % (+SCHL) · Frais de condo',
+    },
     inputs: {
-      purchasePrice: 310000,
+      purchasePrice: 480000,
       downPaymentMode: 'percent',
       downPaymentValue: 10,
+      includeCmhcInsurance: true,
       buyerClosingMode: 'percent',
-      buyerClosingValue: 2.8,
-      interestRate: 6.75,
-      loanTermYears: 30,
+      buyerClosingValue: 1.8,
+      interestRate: 5.15,
+      loanTermYears: 25,
       monthsOwned: 24,
       extraMonthlyPrincipal: 100,
       lumpSumPrincipal: 0,
       useCustomBalanceOverride: false,
-      customRemainingBalance: 270000,
+      customRemainingBalance: 424000,
       improvements: [
-        { id: 'st-1', name: 'Bathroom Vanity & Tile', category: 'Kitchen & Bath', cost: 7400 },
-        { id: 'st-2', name: 'In-Unit Washer/Dryer Install', category: 'Systems & Mechanical', cost: 3200 },
+        { id: 'st-1', name: 'Bathroom Vanity & Tile', category: 'kitchen_bath', cost: 8500 },
+        { id: 'st-2', name: 'Built-In Closet Organizers', category: 'flooring_interior', cost: 3400 },
       ],
       includeCarryingCosts: true,
       propertyTaxMode: 'percent',
-      propertyTaxValue: 1.1,
-      annualInsurance: 1100,
-      monthlyHoa: 380,
-      monthlyPmi: 145,
+      propertyTaxValue: 0.85,
+      annualInsurance: 950,
+      monthlyCondoFees: 460,
       maintenanceMode: 'dollar',
-      maintenanceValue: 100,
+      maintenanceValue: 75,
       monthlyOtherCarrying: 0,
       includeRentOffset: false,
-      monthlyEquivalentRent: 2150,
-      listingAgentPercent: 2.5,
-      buyerAgentPercent: 2.5,
-      sellerClosingPercent: 1.25,
-      fixedSellingCosts: 3200,
-      taxStatus: 'primary_single',
-      capitalGainsTaxRate: 15,
+      monthlyEquivalentRent: 2350,
+      listingAgentPercent: 2.0,
+      buyerAgentPercent: 2.0,
+      sellerClosingPercent: 0.55,
+      fixedSellingCosts: 3500,
+      taxStatus: 'principal_residence',
+      marginalTaxRate: 43,
       targetProfitMarginPercent: 0,
+    },
+    improvementNames: {
+      en: {
+        'st-1': 'Bathroom Vanity & Tile',
+        'st-2': 'Built-In Closet Organizers',
+      },
+      fr: {
+        'st-1': 'Vanité et céramique salle de bain',
+        'st-2': 'Rangements de garde-robe sur mesure',
+      },
     },
   },
   {
     id: 'renovation',
-    label: 'Fixer-Upper',
-    summary: '$360k purchase · $72k remodel · 18 mos',
+    label: { en: 'Renovated Home', fr: 'Maison rénovée' },
+    summary: {
+      en: '$540k · $75k upgrades · 5.25% · 18 mos',
+      fr: '540 k$ · 75 k$ travaux · 5,25 % · 18 mois',
+    },
     inputs: {
-      purchasePrice: 360000,
+      purchasePrice: 540000,
       downPaymentMode: 'percent',
       downPaymentValue: 20,
+      includeCmhcInsurance: true,
       buyerClosingMode: 'percent',
-      buyerClosingValue: 3.0,
-      interestRate: 7.0,
-      loanTermYears: 30,
+      buyerClosingValue: 2.0,
+      interestRate: 5.25,
+      loanTermYears: 25,
       monthsOwned: 18,
       extraMonthlyPrincipal: 0,
       lumpSumPrincipal: 0,
       useCustomBalanceOverride: false,
-      customRemainingBalance: 282000,
+      customRemainingBalance: 420000,
       improvements: [
-        { id: 'fx-1', name: 'Full Kitchen Gut & Cabinets', category: 'Kitchen & Bath', cost: 34000 },
-        { id: 'fx-2', name: 'Architectural Shingle Roof', category: 'Roof & Exterior', cost: 16500 },
-        { id: 'fx-3', name: 'Electrical Panel & Rewire', category: 'Systems & Mechanical', cost: 9800 },
-        { id: 'fx-4', name: 'Exterior Siding & Paint', category: 'Roof & Exterior', cost: 11700 },
+        { id: 'fx-1', name: 'Full Kitchen Remodel', category: 'kitchen_bath', cost: 36000 },
+        { id: 'fx-2', name: 'Roof Replacement', category: 'roof_exterior', cost: 16500 },
+        { id: 'fx-3', name: '200A Electrical Panel & Rewire', category: 'systems_mechanical', cost: 10500 },
+        { id: 'fx-4', name: 'Triple-Pane Windows', category: 'roof_exterior', cost: 12000 },
       ],
       includeCarryingCosts: true,
       propertyTaxMode: 'percent',
-      propertyTaxValue: 1.2,
-      annualInsurance: 1800,
-      monthlyHoa: 0,
-      monthlyPmi: 0,
+      propertyTaxValue: 0.95,
+      annualInsurance: 1950,
+      monthlyCondoFees: 0,
       maintenanceMode: 'dollar',
-      maintenanceValue: 150,
+      maintenanceValue: 175,
       monthlyOtherCarrying: 120,
       includeRentOffset: false,
-      monthlyEquivalentRent: 2300,
-      listingAgentPercent: 2.5,
-      buyerAgentPercent: 2.5,
-      sellerClosingPercent: 1.5,
-      fixedSellingCosts: 6500,
-      taxStatus: 'primary_single',
-      capitalGainsTaxRate: 22,
+      monthlyEquivalentRent: 2600,
+      listingAgentPercent: 2.0,
+      buyerAgentPercent: 2.0,
+      sellerClosingPercent: 0.55,
+      fixedSellingCosts: 5500,
+      taxStatus: 'principal_residence',
+      marginalTaxRate: 43,
       targetProfitMarginPercent: 15,
+    },
+    improvementNames: {
+      en: {
+        'fx-1': 'Full Kitchen Remodel',
+        'fx-2': 'Roof Replacement',
+        'fx-3': '200A Electrical Panel & Rewire',
+        'fx-4': 'Triple-Pane Windows',
+      },
+      fr: {
+        'fx-1': 'Rénovation complète de la cuisine',
+        'fx-2': 'Réfection de la toiture',
+        'fx-3': 'Panneau électrique 200 A et câblage',
+        'fx-4': 'Fenêtres à triple vitrage',
+      },
     },
   },
   {
     id: 'investment',
-    label: 'Investment Property',
-    summary: '$620k purchase · 25% down · 5 yrs · Cap Gains',
+    label: { en: 'Rental Property', fr: 'Immeuble locatif' },
+    summary: {
+      en: '$780k · 25% down · 5 yrs · CRA Cap Gains',
+      fr: '780 k$ · 25 % · 5 ans · Gain en capital',
+    },
     inputs: {
-      purchasePrice: 620000,
+      purchasePrice: 780000,
       downPaymentMode: 'percent',
       downPaymentValue: 25,
+      includeCmhcInsurance: false,
       buyerClosingMode: 'percent',
-      buyerClosingValue: 3.25,
-      interestRate: 6.9,
-      loanTermYears: 30,
+      buyerClosingValue: 2.25,
+      interestRate: 5.4,
+      loanTermYears: 25,
       monthsOwned: 60,
       extraMonthlyPrincipal: 250,
       lumpSumPrincipal: 10000,
       useCustomBalanceOverride: false,
-      customRemainingBalance: 410000,
+      customRemainingBalance: 495000,
       improvements: [
-        { id: 'inv-1', name: 'ADU Garage Conversion', category: 'Addition & Structural', cost: 48000 },
-        { id: 'inv-2', name: 'Driveway & Perimeter Fence', category: 'Landscaping & Outdoor', cost: 12500 },
+        { id: 'inv-1', name: 'Legal Basement Secondary Suite', category: 'addition_structural', cost: 52000 },
+        { id: 'inv-2', name: 'Paved Driveway & Fencing', category: 'landscaping_outdoor', cost: 14000 },
       ],
       includeCarryingCosts: true,
       propertyTaxMode: 'percent',
-      propertyTaxValue: 1.25,
+      propertyTaxValue: 1.0,
       annualInsurance: 2600,
-      monthlyHoa: 0,
-      monthlyPmi: 0,
+      monthlyCondoFees: 0,
       maintenanceMode: 'percent',
       maintenanceValue: 1.0,
       monthlyOtherCarrying: 0,
       includeRentOffset: true,
       monthlyEquivalentRent: 3400,
-      listingAgentPercent: 2.5,
-      buyerAgentPercent: 2.5,
-      sellerClosingPercent: 1.75,
-      fixedSellingCosts: 7500,
+      listingAgentPercent: 2.0,
+      buyerAgentPercent: 2.0,
+      sellerClosingPercent: 0.55,
+      fixedSellingCosts: 6500,
       taxStatus: 'investment',
-      capitalGainsTaxRate: 15,
+      marginalTaxRate: 46,
       targetProfitMarginPercent: 10,
+    },
+    improvementNames: {
+      en: {
+        'inv-1': 'Legal Basement Secondary Suite',
+        'inv-2': 'Paved Driveway & Fencing',
+      },
+      fr: {
+        'inv-1': 'Logement accessoire au sous-sol',
+        'inv-2': 'Entrée asphaltée et clôture',
+      },
     },
   },
 ];
 
-export const formatCurrency = (value: number, showSign = false): string => {
+export const formatCurrency = (value: number, showSign = false, locale: Locale = 'en'): string => {
   const safe = Number.isFinite(value) ? value : 0;
-  const absFormatted = new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  }).format(Math.abs(Math.round(safe)));
+  const rounded = Math.round(safe);
+  const intlLocale = locale === 'fr' ? 'fr-CA' : 'en-CA';
 
-  if (Math.round(safe) === 0) return '$0';
-  if (safe < 0) return `-${absFormatted}`;
+  const absFormatted = new Intl.NumberFormat(intlLocale, {
+    style: 'currency',
+    currency: 'CAD',
+    currencyDisplay: 'narrowSymbol',
+    maximumFractionDigits: 0,
+  }).format(Math.abs(rounded));
+
+  if (rounded === 0) return locale === 'fr' ? '0 $' : '$0';
+  if (rounded < 0) return `-${absFormatted}`;
   return showSign ? `+${absFormatted}` : absFormatted;
 };
 
-export const formatCurrencyExact = (value: number): string => {
+export const formatPercent = (
+  value: number,
+  decimals = 1,
+  showSign = false,
+  locale: Locale = 'en'
+): string => {
   const safe = Number.isFinite(value) ? value : 0;
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(safe);
+  const intlLocale = locale === 'fr' ? 'fr-CA' : 'en-CA';
+  const numStr = new Intl.NumberFormat(intlLocale, {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format(Math.abs(safe));
+  const suffix = locale === 'fr' ? ' %' : '%';
+
+  if (Math.abs(safe) < 0.005) {
+    const zeroStr = new Intl.NumberFormat(intlLocale, {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    }).format(0);
+    return `${zeroStr}${suffix}`;
+  }
+  if (safe < 0) return `-${numStr}${suffix}`;
+  return showSign ? `+${numStr}${suffix}` : `${numStr}${suffix}`;
 };
 
-export const formatPercent = (value: number, decimals = 1, showSign = false): string => {
-  const safe = Number.isFinite(value) ? value : 0;
-  const formatted = `${Math.abs(safe).toFixed(decimals)}%`;
-  if (Math.abs(safe) < 0.005) return `0.${'0'.repeat(decimals)}%`;
-  if (safe < 0) return `-${formatted}`;
-  return showSign ? `+${formatted}` : formatted;
-};
-
-export const formatMonthsAsDuration = (months: number): string => {
+export const formatMonthsAsDuration = (months: number, locale: Locale = 'en'): string => {
   const m = Math.max(0, Math.round(months));
   const years = Math.floor(m / 12);
   const rem = m % 12;
+
+  if (locale === 'fr') {
+    if (years === 0) return `${rem} mois`;
+    if (rem === 0) return `${years} ${years === 1 ? 'an' : 'ans'}`;
+    return `${years} a ${rem} m`;
+  }
+
   if (years === 0) return `${rem} ${rem === 1 ? 'month' : 'months'}`;
   if (rem === 0) return `${years} ${years === 1 ? 'year' : 'years'}`;
   return `${years}y ${rem}m`;
 };
 
-export function generateCsvReport(inputs: CalculatorInputs, metrics: BreakEvenMetrics): string {
-  const rows: (string | number)[][] = [
-    ['ClearBasis Home Sale Break-Even Summary'],
-    ['Generated', new Date().toISOString().slice(0, 10)],
-    [],
-    ['KEY SALE PRICE THRESHOLDS', 'Sale Price ($)', 'Appreciation vs Purchase (%)'],
-    ...(metrics.targetProfitMarginPercent > 0
-      ? [
-          [
-            `Target Sale Price (+${metrics.targetProfitMarginPercent.toFixed(1)}% Profit Margin)`,
-            Math.round(metrics.targetSalePrice),
-            metrics.targetSaleDetails.appreciationPercent.toFixed(2) + '%',
-          ],
-          ['Target Net Profit ($)', Math.round(metrics.targetProfitDollar), ''],
-        ]
-      : []),
-    [
-      'Full Break-Even (0% Profit · All Included Costs)',
-      Math.round(metrics.fullBreakEvenPrice),
-      metrics.fullBreakEvenDetails.appreciationPercent.toFixed(2) + '%',
-    ],
-    [
-      'Capital Break-Even (Excl. Carrying Costs)',
-      Math.round(metrics.capitalBreakEvenPrice),
-      metrics.capitalBreakEvenDetails.appreciationPercent.toFixed(2) + '%',
-    ],
-    [
-      'Walk-Away Minimum ($0 Cash at Closing)',
-      Math.round(metrics.walkAwayPrice),
-      metrics.walkAwayDetails.appreciationPercent.toFixed(2) + '%',
-    ],
-    [],
-    ['PURCHASE & MORTGAGE SUMMARY', 'Amount ($)'],
-    ['Original Purchase Price', Math.round(metrics.purchasePrice)],
-    ['Down Payment', Math.round(metrics.downPaymentDollar)],
-    ['Original Loan Amount', Math.round(metrics.loanAmount)],
-    ['Interest Rate (APR %)', inputs.interestRate + '%'],
-    ['Loan Term (Years)', inputs.loanTermYears],
-    ['Monthly P&I Payment', Math.round(metrics.monthlyPI)],
-    ['Payments Made (Months)', inputs.monthsOwned],
-    ['Total P&I Paid', Math.round(metrics.totalPIPaid)],
-    ['Principal Paid', Math.round(metrics.totalPrincipalPaid)],
-    ['Mortgage Interest Paid', Math.round(metrics.totalInterestPaid)],
-    ['Remaining Mortgage Balance', Math.round(metrics.remainingBalance)],
-    ['Buyer Closing Costs', Math.round(metrics.buyerClosingDollar)],
-    [],
-    ['CAPITAL IMPROVEMENTS', 'Category', 'Cost ($)'],
-    ...inputs.improvements.map((i) => [i.name, i.category, Math.round(i.cost)]),
-    ['Total Capital Improvements', '', Math.round(metrics.totalImprovements)],
-    [],
-    ['ONGOING OWNERSHIP COSTS', 'Amount ($)', inputs.includeCarryingCosts ? 'Included' : 'Excluded'],
-    ['Property Taxes Paid', Math.round(metrics.totalPropertyTax), ''],
-    ['Homeowners Insurance Paid', Math.round(metrics.totalInsurance), ''],
-    ['HOA Fees Paid', Math.round(metrics.totalHoa), ''],
-    ['PMI Paid', Math.round(metrics.totalPmiPaid), ''],
-    ['Maintenance & Repairs', Math.round(metrics.totalMaintenance), ''],
-    ['Other Carrying Costs', Math.round(metrics.totalOtherCarrying), ''],
-    ['Total Ongoing Ownership Costs', Math.round(metrics.totalCarryingCosts), ''],
-    ['Rent Offset Credit Applied', Math.round(metrics.rentOffsetCredit), ''],
-    [],
-    ['SELLING COSTS AT FULL BREAK-EVEN', 'Amount ($)'],
-    [
-      `Agent Commissions (${(inputs.listingAgentPercent + inputs.buyerAgentPercent).toFixed(2)}%)`,
-      Math.round(metrics.fullBreakEvenDetails.agentCommissionCost),
-    ],
-    [
-      `Seller Closing & Transfer (${inputs.sellerClosingPercent.toFixed(2)}%)`,
-      Math.round(metrics.fullBreakEvenDetails.sellerClosingPercentCost),
-    ],
-    ['Fixed Selling Costs', Math.round(inputs.fixedSellingCosts)],
-    ['Estimated Capital Gains Tax', Math.round(metrics.fullBreakEvenDetails.estimatedCapitalGainsTax)],
-    ['Total Cash Invested Out-of-Pocket', Math.round(metrics.totalCashInvestedFull)],
-  ];
+export function generateCsvReport(
+  inputs: CalculatorInputs,
+  metrics: BreakEvenMetrics,
+  locale: Locale = 'en'
+): string {
+  const isFr = locale === 'fr';
+  const rows: (string | number)[][] = isFr
+    ? [
+        ['ClearBasis Canada — Sommaire du seuil de rentabilité immobilier (CAD)'],
+        ['Généré le', new Date().toISOString().slice(0, 10)],
+        [],
+        ['SEUILS DE PRIX DE VENTE', 'Prix de vente (CAD)', 'Appréciation vs achat (%)'],
+        ...(metrics.targetProfitMarginPercent > 0
+          ? [
+              [
+                `Prix de vente cible (+${metrics.targetProfitMarginPercent.toFixed(1)} % profit)`,
+                Math.round(metrics.targetSalePrice),
+                metrics.targetSaleDetails.appreciationPercent.toFixed(2) + '%',
+              ],
+              ['Profit net visé (CAD)', Math.round(metrics.targetProfitDollar), ''],
+            ]
+          : []),
+        [
+          'Seuil complet (0 % profit · tous frais inclus)',
+          Math.round(metrics.fullBreakEvenPrice),
+          metrics.fullBreakEvenDetails.appreciationPercent.toFixed(2) + '%',
+        ],
+        [
+          'Seuil en capital (hors frais de détention)',
+          Math.round(metrics.capitalBreakEvenPrice),
+          metrics.capitalBreakEvenDetails.appreciationPercent.toFixed(2) + '%',
+        ],
+        [
+          'Minimum sans débourser (0 $ à la clôture)',
+          Math.round(metrics.walkAwayPrice),
+          metrics.walkAwayDetails.appreciationPercent.toFixed(2) + '%',
+        ],
+        [],
+        ['ACHAT ET HYPOTHÈQUE CANADIENNE', 'Montant (CAD)'],
+        ['Prix d’achat initial', Math.round(metrics.purchasePrice)],
+        ['Mise de fonds', Math.round(metrics.downPaymentDollar)],
+        ['Prime d’assurance SCHL financée', Math.round(metrics.cmhcInsuranceAmount)],
+        ['Montant hypothécaire total', Math.round(metrics.loanAmount)],
+        ['Taux d’intérêt (composé semestriellement)', inputs.interestRate + '%'],
+        ['Période d’amortissement (ans)', inputs.loanTermYears],
+        ['Mensualité C&I', Math.round(metrics.monthlyPI)],
+        ['Paiements effectués (mois)', inputs.monthsOwned],
+        ['Total C&I payé', Math.round(metrics.totalPIPaid)],
+        ['Capital remboursé', Math.round(metrics.totalPrincipalPaid)],
+        ['Intérêts hypothécaires accumulés', Math.round(metrics.totalInterestPaid)],
+        ['Solde hypothécaire restant', Math.round(metrics.remainingBalance)],
+        ['Frais d’acquisition et droits de mutation', Math.round(metrics.buyerClosingDollar)],
+        [],
+        ['AMÉLIORATIONS MAJEURES', 'Catégorie', 'Coût (CAD)'],
+        ...inputs.improvements.map((i) => [i.name, i.category, Math.round(i.cost)]),
+        ['Total des améliorations majeures', '', Math.round(metrics.totalImprovements)],
+        [],
+        ['FRAIS COURANTS DE DÉTENTION', 'Montant (CAD)', inputs.includeCarryingCosts ? 'Inclus' : 'Exclus'],
+        ['Taxes municipales et scolaires', Math.round(metrics.totalPropertyTax), ''],
+        ['Assurance habitation', Math.round(metrics.totalInsurance), ''],
+        ['Frais de copropriété (condo)', Math.round(metrics.totalCondoFees), ''],
+        ['Entretien et réparations', Math.round(metrics.totalMaintenance), ''],
+        ['Autres frais de détention', Math.round(metrics.totalOtherCarrying), ''],
+        ['Total frais courants de détention', Math.round(metrics.totalCarryingCosts), ''],
+        ['Crédit de loyer équivalent', Math.round(metrics.rentOffsetCredit), ''],
+        [],
+        ['FRAIS DE VENTE ET IMPÔT (ARC) AU SEUIL', 'Montant (CAD)'],
+        [
+          `Commissions de courtage (${(inputs.listingAgentPercent + inputs.buyerAgentPercent).toFixed(2)} %)`,
+          Math.round(metrics.fullBreakEvenDetails.agentCommissionCost),
+        ],
+        [
+          `Taxes sur commission et frais % (${inputs.sellerClosingPercent.toFixed(2)} %)`,
+          Math.round(metrics.fullBreakEvenDetails.sellerClosingPercentCost),
+        ],
+        ['Frais fixes de vente, notaire et pénalité', Math.round(inputs.fixedSellingCosts)],
+        ['Impôt ARC estimé (gain en capital)', Math.round(metrics.fullBreakEvenDetails.estimatedCapitalGainsTax)],
+        ['Total investi de votre poche', Math.round(metrics.totalCashInvestedFull)],
+      ]
+    : [
+        ['ClearBasis Canada — Home Sale Break-Even Summary (CAD)'],
+        ['Generated', new Date().toISOString().slice(0, 10)],
+        [],
+        ['KEY SALE PRICE THRESHOLDS', 'Sale Price (CAD)', 'Appreciation vs Purchase (%)'],
+        ...(metrics.targetProfitMarginPercent > 0
+          ? [
+              [
+                `Target Sale Price (+${metrics.targetProfitMarginPercent.toFixed(1)}% Profit Margin)`,
+                Math.round(metrics.targetSalePrice),
+                metrics.targetSaleDetails.appreciationPercent.toFixed(2) + '%',
+              ],
+              ['Target Net Profit (CAD)', Math.round(metrics.targetProfitDollar), ''],
+            ]
+          : []),
+        [
+          'Full Break-Even (0% Profit · All Included Costs)',
+          Math.round(metrics.fullBreakEvenPrice),
+          metrics.fullBreakEvenDetails.appreciationPercent.toFixed(2) + '%',
+        ],
+        [
+          'Capital Break-Even (Excl. Carrying Costs)',
+          Math.round(metrics.capitalBreakEvenPrice),
+          metrics.capitalBreakEvenDetails.appreciationPercent.toFixed(2) + '%',
+        ],
+        [
+          'Walk-Away Minimum ($0 Cash at Closing)',
+          Math.round(metrics.walkAwayPrice),
+          metrics.walkAwayDetails.appreciationPercent.toFixed(2) + '%',
+        ],
+        [],
+        ['PURCHASE & CANADIAN MORTGAGE SUMMARY', 'Amount (CAD)'],
+        ['Original Purchase Price', Math.round(metrics.purchasePrice)],
+        ['Down Payment', Math.round(metrics.downPaymentDollar)],
+        ['CMHC Mortgage Insurance Added', Math.round(metrics.cmhcInsuranceAmount)],
+        ['Total Original Mortgage', Math.round(metrics.loanAmount)],
+        ['Interest Rate (Semi-Annual Compounding)', inputs.interestRate + '%'],
+        ['Amortization Period (Years)', inputs.loanTermYears],
+        ['Monthly P&I Payment', Math.round(metrics.monthlyPI)],
+        ['Payments Made (Months)', inputs.monthsOwned],
+        ['Total P&I Paid', Math.round(metrics.totalPIPaid)],
+        ['Principal Paid', Math.round(metrics.totalPrincipalPaid)],
+        ['Accumulated Mortgage Interest', Math.round(metrics.totalInterestPaid)],
+        ['Remaining Mortgage Balance', Math.round(metrics.remainingBalance)],
+        ['Buyer Closing & Land Transfer Costs', Math.round(metrics.buyerClosingDollar)],
+        [],
+        ['CAPITAL IMPROVEMENTS', 'Category', 'Cost (CAD)'],
+        ...inputs.improvements.map((i) => [i.name, i.category, Math.round(i.cost)]),
+        ['Total Capital Improvements', '', Math.round(metrics.totalImprovements)],
+        [],
+        ['ONGOING OWNERSHIP COSTS', 'Amount (CAD)', inputs.includeCarryingCosts ? 'Included' : 'Excluded'],
+        ['Municipal & School Property Taxes', Math.round(metrics.totalPropertyTax), ''],
+        ['Homeowners Insurance Paid', Math.round(metrics.totalInsurance), ''],
+        ['Condo / Strata Fees Paid', Math.round(metrics.totalCondoFees), ''],
+        ['Maintenance & Repairs', Math.round(metrics.totalMaintenance), ''],
+        ['Other Carrying Costs', Math.round(metrics.totalOtherCarrying), ''],
+        ['Total Ongoing Ownership Costs', Math.round(metrics.totalCarryingCosts), ''],
+        ['Rent Offset Credit Applied', Math.round(metrics.rentOffsetCredit), ''],
+        [],
+        ['SELLING COSTS & CRA TAX AT BREAK-EVEN', 'Amount (CAD)'],
+        [
+          `Broker Commissions (${(inputs.listingAgentPercent + inputs.buyerAgentPercent).toFixed(2)}%)`,
+          Math.round(metrics.fullBreakEvenDetails.agentCommissionCost),
+        ],
+        [
+          `Tax on Commission & % Fees (${inputs.sellerClosingPercent.toFixed(2)}%)`,
+          Math.round(metrics.fullBreakEvenDetails.sellerClosingPercentCost),
+        ],
+        ['Fixed Selling, Legal & Penalty Costs', Math.round(inputs.fixedSellingCosts)],
+        ['Estimated CRA Capital Gains Tax', Math.round(metrics.fullBreakEvenDetails.estimatedCapitalGainsTax)],
+        ['Total Cash Invested Out-of-Pocket', Math.round(metrics.totalCashInvestedFull)],
+      ];
 
   return rows
     .map((r) =>
@@ -853,41 +1006,75 @@ export function generateCsvReport(inputs: CalculatorInputs, metrics: BreakEvenMe
     .join('\n');
 }
 
-export function generateAmortizationCsv(inputs: CalculatorInputs, metrics: BreakEvenMetrics): string {
-  const rows: (string | number)[][] = [
-    ['ClearBasis Mortgage Amortization Schedule'],
-    ['Original Loan Amount', Math.round(metrics.loanAmount)],
-    ['Interest Rate (APR %)', inputs.interestRate + '%'],
-    ['Loan Term (Years)', inputs.loanTermYears],
-    ['Months Owned', inputs.monthsOwned],
-    ['Accumulated Interest Over Ownership', Math.round(metrics.totalInterestPaid)],
-    [],
-    [
-      'Month',
-      'Year',
-      'Scheduled Payment ($)',
-      'Principal ($)',
-      'Extra Principal ($)',
-      'Interest ($)',
-      'PMI ($)',
-      'Cumulative Principal ($)',
-      'Accumulated Interest ($)',
-      'Remaining Balance ($)',
-    ],
-    ...metrics.monthlySchedule.map((m) => [
-      m.month,
-      m.year,
-      m.scheduledPayment.toFixed(2),
-      m.principalPayment.toFixed(2),
-      m.extraPrincipal.toFixed(2),
-      m.interestPayment.toFixed(2),
-      m.pmiPayment.toFixed(2),
-      m.cumulativePrincipal.toFixed(2),
-      m.cumulativeInterest.toFixed(2),
-      m.remainingBalance.toFixed(2),
-    ]),
-  ];
+export function generateAmortizationCsv(
+  inputs: CalculatorInputs,
+  metrics: BreakEvenMetrics,
+  locale: Locale = 'en'
+): string {
+  const isFr = locale === 'fr';
+  const rows: (string | number)[][] = isFr
+    ? [
+        ['ClearBasis Canada — Tableau d’amortissement hypothécaire (composition semestrielle)'],
+        ['Montant hypothécaire initial (CAD)', Math.round(metrics.loanAmount)],
+        ['Taux d’intérêt (%)', inputs.interestRate + '%'],
+        ['Amortissement (ans)', inputs.loanTermYears],
+        ['Mois de détention', inputs.monthsOwned],
+        ['Intérêts accumulés sur la détention (CAD)', Math.round(metrics.totalInterestPaid)],
+        [],
+        [
+          'Mois',
+          'Année',
+          'Paiement prévu (CAD)',
+          'Capital (CAD)',
+          'Remboursement anticipé (CAD)',
+          'Intérêts (CAD)',
+          'Capital cumulatif (CAD)',
+          'Intérêts accumulés (CAD)',
+          'Solde restant (CAD)',
+        ],
+        ...metrics.monthlySchedule.map((m) => [
+          m.month,
+          m.year,
+          m.scheduledPayment.toFixed(2),
+          m.principalPayment.toFixed(2),
+          m.extraPrincipal.toFixed(2),
+          m.interestPayment.toFixed(2),
+          m.cumulativePrincipal.toFixed(2),
+          m.cumulativeInterest.toFixed(2),
+          m.remainingBalance.toFixed(2),
+        ]),
+      ]
+    : [
+        ['ClearBasis Canada — Mortgage Amortization Schedule (Semi-Annual Compounding)'],
+        ['Original Mortgage Amount (CAD)', Math.round(metrics.loanAmount)],
+        ['Interest Rate (%)', inputs.interestRate + '%'],
+        ['Amortization (Years)', inputs.loanTermYears],
+        ['Months Owned', inputs.monthsOwned],
+        ['Accumulated Interest Over Ownership (CAD)', Math.round(metrics.totalInterestPaid)],
+        [],
+        [
+          'Month',
+          'Year',
+          'Scheduled Payment (CAD)',
+          'Principal (CAD)',
+          'Prepayment (CAD)',
+          'Interest (CAD)',
+          'Cumulative Principal (CAD)',
+          'Accumulated Interest (CAD)',
+          'Remaining Balance (CAD)',
+        ],
+        ...metrics.monthlySchedule.map((m) => [
+          m.month,
+          m.year,
+          m.scheduledPayment.toFixed(2),
+          m.principalPayment.toFixed(2),
+          m.extraPrincipal.toFixed(2),
+          m.interestPayment.toFixed(2),
+          m.cumulativePrincipal.toFixed(2),
+          m.cumulativeInterest.toFixed(2),
+          m.remainingBalance.toFixed(2),
+        ]),
+      ];
 
   return rows.map((r) => r.join(',')).join('\n');
 }
-

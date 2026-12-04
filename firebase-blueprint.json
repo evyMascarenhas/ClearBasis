@@ -1,0 +1,189 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "User Account",
+      "description": "Private root document anchoring a signed-in ClearBasis user's cloud workspaces and parsed document summaries. Contains no PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "locale": {
+          "type": "string",
+          "description": "Preferred UI language.",
+          "enum": ["en", "fr"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last account update."
+        }
+      },
+      "required": ["uid", "locale", "createdAt", "updatedAt"]
+    },
+    "WorkspaceSnapshot": {
+      "title": "Workspace Snapshot",
+      "description": "Saved Canadian home break-even calculator configuration and property profile for a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "User-facing label for the saved property calculation.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "address": {
+          "type": "string",
+          "description": "Optional Canadian property address or neighbourhood label.",
+          "maxLength": 220
+        },
+        "locale": {
+          "type": "string",
+          "description": "Language used when saving the workspace.",
+          "enum": ["en", "fr"]
+        },
+        "inputs": {
+          "type": "object",
+          "description": "Complete Canadian CalculatorInputs map including bounded improvements list."
+        },
+        "propertyProfile": {
+          "type": "object",
+          "description": "PropertyProfile metadata map (address, type, bedrooms, bathrooms, sqft)."
+        },
+        "fullBreakEvenPrice": {
+          "type": "number",
+          "description": "Computed full break-even sale price in CAD at save time."
+        },
+        "targetSalePrice": {
+          "type": "number",
+          "description": "Computed target sale price in CAD at save time."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last workspace update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "address",
+        "locale",
+        "inputs",
+        "propertyProfile",
+        "fullBreakEvenPrice",
+        "targetSalePrice",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ParsedDocumentRecord": {
+      "title": "Parsed Document Record",
+      "description": "Structured extraction summary produced from parse-and-discard upload of financial documents (raw files are never persisted).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the record owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileNames": {
+          "type": "array",
+          "description": "Original filenames of the uploaded batch (1 to 5 files)."
+        },
+        "documentSummary": {
+          "type": "string",
+          "description": "Concise bilingual summary of what was extracted from the uploaded documents.",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "locale": {
+          "type": "string",
+          "description": "Language of the extracted summary.",
+          "enum": ["en", "fr"]
+        },
+        "extractedFields": {
+          "type": "array",
+          "description": "Bounded list (max 25) of extracted calculator field objects."
+        },
+        "extractedImprovements": {
+          "type": "array",
+          "description": "Bounded list (max 30) of extracted capital improvement receipt objects."
+        },
+        "appliedFieldCount": {
+          "type": "number",
+          "description": "Number of extracted fields the user applied to their calculator."
+        },
+        "appliedImprovementCount": {
+          "type": "number",
+          "description": "Number of extracted capital improvements the user applied."
+        },
+        "status": {
+          "type": "string",
+          "description": "Review lifecycle state. 'archived' is terminal.",
+          "enum": ["pending_review", "applied", "archived"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the parsed record was saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "fileNames",
+        "documentSummary",
+        "locale",
+        "extractedFields",
+        "extractedImprovements",
+        "appliedFieldCount",
+        "appliedImprovementCount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user root anchor document (no PII) owning cloud workspaces and parsed document records."
+    },
+    "/users/{userId}/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSnapshot" },
+      "description": "User's saved Canadian break-even calculator workspaces."
+    },
+    "/users/{userId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/ParsedDocumentRecord" },
+      "description": "User's saved parse-and-discard document extraction summaries."
+    }
+  }
+}
