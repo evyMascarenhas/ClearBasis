@@ -5,6 +5,7 @@ import multer from 'multer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import { registerYnabRoutes } from './server/ynabRoutes';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -59,20 +60,56 @@ function extractJsonObject(rawText: string): Record<string, unknown> | null {
   }
 }
 
-function toSafeNumber(val: unknown, fallback = 0): number {
-  if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, val);
-  if (typeof val === 'string') {
-    const cleaned = val.replace(/[$,\sCAD]/gi, '');
-    const parsed = parseFloat(cleaned);
-    if (Number.isFinite(parsed)) return Math.max(0, parsed);
+function parseLocalizedNumber(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val !== 'string') return null;
+
+  // Strip currency symbols, CAD/CA, percent, and all whitespace (including NBSP / narrow NBSP)
+  let cleaned = val
+    .replace(/CAD/gi, '')
+    .replace(/[$%]/g, '')
+    .replace(/[\s\u00A0\u202F]+/g, '')
+    .trim();
+
+  // Extract the first number-like token if surrounded by text
+  const match = cleaned.match(/-?\d[\d.,]*/);
+  if (!match) return null;
+  cleaned = match[0];
+
+  const hasComma = cleaned.includes(',');
+  const hasDot = cleaned.includes('.');
+
+  if (hasComma && hasDot) {
+    // Whichever separator appears last is the decimal separator
+    if (cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')) {
+      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      cleaned = cleaned.replace(/,/g, '');
+    }
+  } else if (hasComma && !hasDot) {
+    // French/Quebec decimal comma (e.g., "2250,00", "2829,89", "4,89", "0,7284")
+    const parts = cleaned.split(',');
+    if (parts.length === 2 && parts[1].length !== 3) {
+      cleaned = `${parts[0]}.${parts[1]}`;
+    } else {
+      // English thousands separator (e.g., "313,000" or "1,250,000")
+      cleaned = cleaned.replace(/,/g, '');
+    }
   }
-  return fallback;
+
+  const parsed = parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function toSafeNumber(val: unknown, fallback = 0): number {
+  const parsed = parseLocalizedNumber(val);
+  return parsed !== null ? Math.max(0, parsed) : fallback;
 }
 
 function toNullableNumber(val: unknown): number | null {
   if (val === null || val === undefined || val === '') return null;
-  const num = toSafeNumber(val, -1);
-  return num >= 0 ? num : null;
+  const parsed = parseLocalizedNumber(val);
+  return parsed !== null && parsed >= 0 ? parsed : null;
 }
 
 function normalizeStatus(val: unknown): 'Sold' | 'Active' | 'Pending' | 'Estimated' {
@@ -109,6 +146,73 @@ const PROPERTY_TYPE_LABELS: Record<string, string> = {
   other: 'Residential Property',
 };
 
+const MARKET_COMPS_CACHE_TTL_MS = 15 * 60 * 1000;
+const MARKET_COMPS_CACHE_MAX = 50;
+const marketCompsCache = new Map<string, { expiresAt: number; payload: Record<string, unknown> }>();
+
+function getCachedMarketComps(key: string): Record<string, unknown> | null {
+  const entry = marketCompsCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    marketCompsCache.delete(key);
+    return null;
+  }
+  return entry.payload;
+}
+
+function setCachedMarketComps(key: string, payload: Record<string, unknown>): void {
+  if (marketCompsCache.size >= MARKET_COMPS_CACHE_MAX) {
+    const oldestKey = marketCompsCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      marketCompsCache.delete(oldestKey);
+    }
+  }
+  marketCompsCache.set(key, {
+    expiresAt: Date.now() + MARKET_COMPS_CACHE_TTL_MS,
+    payload,
+  });
+}
+
+async function generateWithFreeTierFallback(
+  ai: GoogleGenAI,
+  buildRequest: (model: string) => Parameters<typeof ai.models.generateContent>[0]
+): Promise<Awaited<ReturnType<typeof ai.models.generateContent>>> {
+  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  let lastErr: unknown = null;
+
+  for (const modelName of candidateModels) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        return await ai.models.generateContent(buildRequest(modelName));
+      } catch (err: unknown) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isQuota = msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429');
+        const isTransient =
+          msg.includes('503') ||
+          msg.includes('UNAVAILABLE') ||
+          msg.includes('high demand') ||
+          msg.includes('overloaded');
+
+        if (isQuota) {
+          // Quota bucket exhausted for this model — try the next free-tier model immediately
+          break;
+        }
+        if (isTransient) {
+          if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, attempt * 900));
+            continue;
+          }
+          break;
+        }
+        throw err;
+      }
+    }
+  }
+
+  throw lastErr ?? new Error('503 UNAVAILABLE');
+}
+
 async function createApp() {
   const app = express();
   app.use(express.json({ limit: '100kb' }));
@@ -138,6 +242,21 @@ async function createApp() {
       const targetSalePrice = toSafeNumber(body.targetSalePrice, 0);
       const fullBreakEvenPrice = toSafeNumber(body.fullBreakEvenPrice, 0);
       const targetProfitMarginPercent = toSafeNumber(body.targetProfitMarginPercent, 0);
+
+      const cacheKey = [
+        locale,
+        address.toLowerCase().replace(/\s+/g, ' '),
+        propertyType,
+        bedrooms ?? '',
+        bathrooms ?? '',
+        sqft ?? '',
+      ].join('|');
+
+      const cached = getCachedMarketComps(cacheKey);
+      if (cached) {
+        res.json(cached);
+        return;
+      }
 
       const ai = getGeminiClient();
       if (!ai) {
@@ -198,14 +317,14 @@ Include 4 to 6 comparables when available in search results. All price values mu
 
 Search recent sold homes, active listings, and median home value / price-per-sqft data around "${address}" in Canada for similar ${specsParts.join(', ')} properties. Return the structured JSON comparison.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithFreeTierFallback(ai, (modelName) => ({
+        model: modelName,
         contents: userPrompt,
         config: {
           systemInstruction,
           tools: [{ googleSearch: {} }],
         },
-      });
+      }));
 
       const rawText = response.text ?? '';
       const parsed = extractJsonObject(rawText);
@@ -305,7 +424,7 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
 
       const medianPricePerSqft = toNullableNumber(parsed.medianPricePerSqft);
 
-      res.json({
+      const responsePayload = {
         normalizedArea:
           typeof parsed.normalizedArea === 'string' && parsed.normalizedArea.trim()
             ? parsed.normalizedArea.trim()
@@ -331,9 +450,22 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
         comparables,
         sources,
         searchedAt: new Date().toISOString(),
-      });
+      };
+      setCachedMarketComps(cacheKey, responsePayload);
+      res.json(responsePayload);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unexpected server error';
+      const isQuotaError = message.includes('RESOURCE_EXHAUSTED') || message.includes('429');
+      if (isQuotaError) {
+        console.warn('Market comps quota limit reached across free-tier models.');
+        res.status(429).json({
+          error: isFr
+            ? 'Limite de requêtes atteinte pour la recherche de comparables. Vous pouvez saisir votre propre estimation manuelle ci-dessous ou réessayer plus tard.'
+            : 'Market search quota limit reached. You can enter your own manual market price estimate below, wait for quota reset, or add a paid API key in Settings > Secrets.',
+        });
+        return;
+      }
+
       console.error('Market comps lookup failed:', message);
 
       if (message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED') || message.includes('403')) {
@@ -341,14 +473,6 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
           error: isFr
             ? 'Impossible d’authentifier la clé API Gemini. Vérifiez votre clé dans Paramètres > Secrets.'
             : 'Unable to authenticate with the Gemini API. Please check your API key in Settings > Secrets.',
-        });
-        return;
-      }
-      if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
-        res.status(429).json({
-          error: isFr
-            ? 'Limite de requêtes atteinte pour la recherche de comparables. Veuillez réessayer dans un moment.'
-            : 'Market search rate limit reached. Please wait a moment and try again, or upgrade your API key in Settings > Secrets.',
         });
         return;
       }
@@ -467,16 +591,27 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
     return 'Medium';
   }
 
-  function clampExtractedFieldValue(fieldKey: string, rawNumeric: unknown, rawText: unknown): number | string | null {
+  function clampExtractedFieldValue(
+    fieldKey: string,
+    rawNumeric: unknown,
+    rawText: unknown
+  ): number | string | null {
     if (fieldKey === 'propertyAddress') {
       const str = typeof rawText === 'string' ? rawText.trim().slice(0, 220) : '';
       return str.length >= 3 ? str : null;
     }
 
-    const num =
-      typeof rawNumeric === 'number' && Number.isFinite(rawNumeric)
+    const fromNum =
+      typeof rawNumeric === 'number' && Number.isFinite(rawNumeric) && rawNumeric >= 0
         ? rawNumeric
-        : toNullableNumber(rawText);
+        : null;
+    const fromText = toNullableNumber(rawText);
+    // Prefer non-zero numericValue; fall back to parsed rawValue/textValue if numericValue was omitted or 0 while text has a positive number
+    const num =
+      fromNum !== null && (fromNum > 0 || fromText === null || fromText === 0)
+        ? fromNum
+        : fromText;
+
     if (num === null || num < 0) return null;
 
     switch (fieldKey) {
@@ -613,137 +748,154 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
           ? 'Write "summary", "warnings", "evidence", and improvement "name" fields in natural Canadian French (français canadien). Keep enum values ("fieldKey", "category", "confidence") strictly in English.'
           : 'Write "summary", "warnings", "evidence", and improvement "name" fields in Canadian English.';
 
-        const promptText = `You are a Canadian residential real estate financial document extractor.
+        const promptText = `You are a bilingual Canadian & Quebec residential real estate financial document extractor.
 Today's date is ${todayIso}.
-Inspect the uploaded document(s) (which may include Canadian mortgage statements, bank statements, Agreements of Purchase and Sale / Promesses d'achat, notary/lawyer statements of adjustments, municipal/school property tax bills, condo/strata statements, home insurance bills, or contractor renovation receipts).
+Carefully inspect EVERY page of EVERY uploaded document in English or French. Supported Canadian & Quebec documents include:
+- Mortgage statements / Relevés hypothécaires / Actes de prêt
+- Agreements of Purchase and Sale / Promesses d'achat / Actes de vente
+- Notary & lawyer closing invoices or statements of adjustments / Factures d'honoraires de notaire (Prêt / Achat), États des ajustements, Déboursés
+- Land transfer tax / Welcome tax bills / Droits de mutation immobilière (Taxe de bienvenue)
+- Municipal & school property tax reports and bills / Relevés de taxes, Factures de taxes municipales (annuelles ou complémentaires / Avis de modification du rôle d'évaluation), Taxes scolaires
+- Condo / strata fee notices / Frais de copropriété
+- Home insurance policies / Polices d'assurance habitation
+- Contractor renovation invoices & receipts / Factures de rénovation
 
-Extract ONLY values that are explicitly supported by evidence in the uploaded files. Never invent or guess figures.
-All monetary figures must be in Canadian dollars (CAD) as plain positive numbers (no symbols).
-- For monthly property tax or quarterly condo fees, normalize to the requested period:
-  - annualPropertyTax = annual total ($)
-  - annualInsurance = annual total ($)
-  - monthlyCondoFees = monthly total ($)
-- For buyerClosingDollar, sum documented acquisition closing costs (land transfer / welcome tax, notary/legal fees, title insurance, inspection).
-- For monthsOwned, if a closing/purchase date is explicitly visible, compute whole months elapsed from that purchase date to ${todayIso} and cite the closing date in evidence.
-- For capital improvements / renovations (receipts, contractor invoices, kitchen/bath/roof/heat pump/windows/deck/flooring upgrades), put them in extractedImprovements (do NOT double-count routine utility bills or minor cleaning as capital improvements).
+Extraction rules — extract ALL fields clearly supported by evidence in ANY uploaded file (do NOT require a mortgage statement to extract tax, notary, address, or ownership-date fields):
+1. propertyAddress: Extract the subject property's civic address ('Adresse de l'immeuble', 'Désignation de l'immeuble', 'Property Address'). Combine street, city, province, and postal code across files when available (e.g., "123, rue Principale, Québec, QC G1A 1A1"). NEVER use the notary office address, city hall address, or a previous owner's separate mailing address.
+2. buyerClosingDollar: Extract and sum documented buyer acquisition/closing costs in CAD — including Quebec notary/legal invoices for purchase & mortgage ('Honoraires pour services professionnels rendus – Prêt / Achat', using the tax-included 'MONTANT TOTAL' with TPS/TVQ or GST/HST), land transfer / welcome tax ('Droits de mutation'), title insurance, and inspection invoices.
+3. annualPropertyTax: Extract total annual municipal + school property taxes in CAD ('Total taxes foncières annuelles', 'Grand total des taxes', 'Taxes scolaires'). If the batch includes BOTH a base annual municipal tax statement AND a full-year (365-day) supplementary tax bill resulting from an assessment revision ('Avis de modification du rôle d'évaluation'), add the base annual tax + the full-year supplementary adjustment to represent the ongoing annual tax burden (and show the exact addition in 'evidence'). Do NOT add a prorated partial-year supplementary bill on top of a full-year supplementary bill for the same assessment increase.
+4. monthsOwned: If an explicit purchase/closing date, notary signing date for 'Prêt / Achat', or new-owner tax start date (e.g., 'Période d'imposition : du 2025-02-14') is shown, compute whole months elapsed from that acquisition date to ${todayIso} and cite the exact date in 'evidence'.
+5. purchasePrice: Extract ONLY from an actual purchase/sale price ('Prix d'achat', 'Prix de vente', 'Purchase Price'). NEVER confuse municipal assessed value ('Valeur inscrite au rôle d'évaluation', 'Valeur imposable', 'Valeur uniformisée') with purchasePrice.
+6. Mortgage fields: downPaymentDollar, interestRate (nominal annual % like 4.89), loanTermYears (amortization years like 25), remainingBalance.
+7. Ongoing costs: annualInsurance (annual total CAD), monthlyCondoFees (monthly CAD), fixedSellingCosts.
+8. Property specs: bedrooms, bathrooms, sqft (note: lot area 'Superficie du terrain' in m² is NOT living area sqft).
+9. extractedImprovements: Contractor renovation invoices or upgrade receipts only (never routine tax bills or notary fees).
+
+CRITICAL FORMATTING RULES:
+- For EVERY item in extractedFields, ALWAYS populate BOTH "rawValue" (as a clean string: e.g. "2250" or "3479.26" for numbers using dot decimals and no currency symbols, or the full address string for propertyAddress) AND "numericValue" (for numeric fields, using a plain JSON number).
+- Never invent or guess figures not supported by the uploaded documents.
 - ${languageNote}
 
-Return structured JSON matching the response schema.`;
+Return ONLY structured JSON matching the response schema.`;
 
         parts.push({ text: promptText });
 
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: [{ role: 'user', parts }],
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                summary: {
-                  type: Type.STRING,
-                  description:
-                    '2-3 sentence summary of which documents were analyzed and the key financial facts found.',
-                },
-                extractedFields: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      fieldKey: {
-                        type: Type.STRING,
-                        enum: [
-                          'purchasePrice',
-                          'downPaymentDollar',
-                          'buyerClosingDollar',
-                          'interestRate',
-                          'loanTermYears',
-                          'monthsOwned',
-                          'remainingBalance',
-                          'annualPropertyTax',
-                          'annualInsurance',
-                          'monthlyCondoFees',
-                          'fixedSellingCosts',
-                          'propertyAddress',
-                          'bedrooms',
-                          'bathrooms',
-                          'sqft',
-                        ],
-                      },
-                      numericValue: {
-                        type: Type.NUMBER,
-                        description: 'Numeric value for numeric fields (omit for propertyAddress).',
-                      },
-                      textValue: {
-                        type: Type.STRING,
-                        description: 'Text value for propertyAddress (omit for numeric fields).',
-                      },
-                      sourceFile: {
-                        type: Type.STRING,
-                        description: 'Filename where this value was found.',
-                      },
-                      evidence: {
-                        type: Type.STRING,
-                        description: 'Short verbatim quote or line-item explanation proving this value.',
-                      },
-                      confidence: {
-                        type: Type.STRING,
-                        enum: ['High', 'Medium', 'Low'],
-                      },
+        const parseConfig = {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: {
+                type: Type.STRING,
+                description:
+                  '2-3 sentence summary of which documents were analyzed and the key financial facts found.',
+              },
+              extractedFields: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    fieldKey: {
+                      type: Type.STRING,
+                      enum: [
+                        'purchasePrice',
+                        'downPaymentDollar',
+                        'buyerClosingDollar',
+                        'interestRate',
+                        'loanTermYears',
+                        'monthsOwned',
+                        'remainingBalance',
+                        'annualPropertyTax',
+                        'annualInsurance',
+                        'monthlyCondoFees',
+                        'fixedSellingCosts',
+                        'propertyAddress',
+                        'bedrooms',
+                        'bathrooms',
+                        'sqft',
+                      ],
                     },
-                    required: ['fieldKey', 'sourceFile', 'evidence', 'confidence'],
-                  },
-                },
-                extractedImprovements: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      name: {
-                        type: Type.STRING,
-                        description: 'Concise renovation or capital upgrade name.',
-                      },
-                      category: {
-                        type: Type.STRING,
-                        enum: [
-                          'kitchen_bath',
-                          'roof_exterior',
-                          'systems_mechanical',
-                          'flooring_interior',
-                          'addition_structural',
-                          'landscaping_outdoor',
-                          'other',
-                        ],
-                      },
-                      cost: {
-                        type: Type.NUMBER,
-                        description: 'Total invoice or receipt amount in CAD.',
-                      },
-                      sourceFile: {
-                        type: Type.STRING,
-                      },
-                      evidence: {
-                        type: Type.STRING,
-                      },
-                      confidence: {
-                        type: Type.STRING,
-                        enum: ['High', 'Medium', 'Low'],
-                      },
+                    rawValue: {
+                      type: Type.STRING,
+                      description:
+                        'Required extracted value as a string: plain dot-decimal number for numeric fields (e.g. "2250", "3479.26", "22") or full street address for propertyAddress.',
                     },
-                    required: ['name', 'category', 'cost', 'sourceFile', 'evidence', 'confidence'],
+                    numericValue: {
+                      type: Type.NUMBER,
+                      description: 'Numeric value for numeric fields (omit for propertyAddress).',
+                    },
+                    sourceFile: {
+                      type: Type.STRING,
+                      description: 'Filename where this value was found.',
+                    },
+                    evidence: {
+                      type: Type.STRING,
+                      description: 'Short verbatim quote or line-item calculation proving this value.',
+                    },
+                    confidence: {
+                      type: Type.STRING,
+                      enum: ['High', 'Medium', 'Low'],
+                    },
                   },
-                },
-                warnings: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description:
-                    'Optional notes about ambiguous lines, unreadable scans, or items skipped.',
+                  required: ['fieldKey', 'rawValue', 'sourceFile', 'evidence', 'confidence'],
                 },
               },
-              required: ['summary', 'extractedFields', 'extractedImprovements', 'warnings'],
+              extractedImprovements: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: {
+                      type: Type.STRING,
+                      description: 'Concise renovation or capital upgrade name.',
+                    },
+                    category: {
+                      type: Type.STRING,
+                      enum: [
+                        'kitchen_bath',
+                        'roof_exterior',
+                        'systems_mechanical',
+                        'flooring_interior',
+                        'addition_structural',
+                        'landscaping_outdoor',
+                        'other',
+                      ],
+                    },
+                    cost: {
+                      type: Type.NUMBER,
+                      description: 'Total invoice or receipt amount in CAD.',
+                    },
+                    sourceFile: {
+                      type: Type.STRING,
+                    },
+                    evidence: {
+                      type: Type.STRING,
+                    },
+                    confidence: {
+                      type: Type.STRING,
+                      enum: ['High', 'Medium', 'Low'],
+                    },
+                  },
+                  required: ['name', 'category', 'cost', 'sourceFile', 'evidence', 'confidence'],
+                },
+              },
+              warnings: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description:
+                  'Optional notes about ambiguous lines, unreadable scans, or items skipped.',
+              },
             },
+            required: ['summary', 'extractedFields', 'extractedImprovements', 'warnings'],
           },
-        });
+        };
+
+        // Retry transient 503 high-demand spikes and fall back between free-tier multimodal models on 429/503
+        const response = await generateWithFreeTierFallback(ai, (modelName) => ({
+          model: modelName,
+          contents: [{ role: 'user', parts }],
+          config: parseConfig,
+        }));
 
         const rawText = response.text ?? '';
         const parsed = extractJsonObject(rawText);
@@ -781,7 +933,22 @@ Return structured JSON matching the response schema.`;
           const fieldKey = typeof rec.fieldKey === 'string' ? rec.fieldKey : '';
           if (!ALLOWED_FIELD_KEYS.has(fieldKey)) continue;
 
-          const value = clampExtractedFieldValue(fieldKey, rec.numericValue, rec.textValue);
+          const textCandidate =
+            typeof rec.rawValue === 'string'
+              ? rec.rawValue
+              : typeof rec.textValue === 'string'
+              ? rec.textValue
+              : typeof rec.value === 'string'
+              ? rec.value
+              : undefined;
+          const numCandidate =
+            typeof rec.numericValue === 'number'
+              ? rec.numericValue
+              : typeof rec.value === 'number'
+              ? rec.value
+              : undefined;
+
+          const value = clampExtractedFieldValue(fieldKey, numCandidate, textCandidate);
           if (value === null) continue;
 
           const confidence = normalizeExtractionConfidence(rec.confidence);
@@ -800,6 +967,20 @@ Return structured JSON matching the response schema.`;
 
           const existingField = dedupedFields.get(fieldKey);
           if (
+            fieldKey === 'buyerClosingDollar' &&
+            existingField &&
+            typeof existingField.value === 'number' &&
+            typeof candidate.value === 'number' &&
+            existingField.sourceFile !== candidate.sourceFile
+          ) {
+            // Sum distinct buyer closing invoices across different uploaded documents
+            dedupedFields.set(fieldKey, {
+              ...existingField,
+              value: Math.min(100_000_000, existingField.value + candidate.value),
+              sourceFile: `${existingField.sourceFile}, ${candidate.sourceFile}`.slice(0, 180),
+              evidence: `${existingField.evidence}; ${candidate.evidence}`.slice(0, 240),
+            });
+          } else if (
             !existingField ||
             confidenceRank[candidate.confidence] > confidenceRank[existingField.confidence]
           ) {
@@ -861,6 +1042,15 @@ Return structured JSON matching the response schema.`;
         });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Unexpected server error';
+        if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
+          console.warn('Document parsing quota limit reached across free-tier models.');
+          res.status(429).json({
+            error: isFr
+              ? 'Limite de requêtes atteinte pour l’analyse de documents. Réessayez dans un moment ou ajoutez une clé API dans Paramètres > Secrets.'
+              : 'Document parsing quota limit reached. Please wait a moment and try again, or add a paid API key in Settings > Secrets.',
+          });
+          return;
+        }
         console.error('Document parsing failed:', message);
 
         if (
@@ -875,11 +1065,15 @@ Return structured JSON matching the response schema.`;
           });
           return;
         }
-        if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
-          res.status(429).json({
+        if (
+          message.includes('503') ||
+          message.includes('UNAVAILABLE') ||
+          message.includes('high demand')
+        ) {
+          res.status(503).json({
             error: isFr
-              ? 'Limite de requêtes atteinte pour l’analyse de documents. Réessayez dans un moment.'
-              : 'Document parsing rate limit reached. Please wait a moment and try again.',
+              ? 'Le service d’analyse de documents connaît une forte demande temporaire. Veuillez réessayer dans quelques secondes.'
+              : 'The document analysis service is temporarily experiencing high demand. Please wait a few seconds and try again.',
           });
           return;
         }
@@ -897,6 +1091,9 @@ Return structured JSON matching the response schema.`;
       }
     });
   });
+
+  // --- YNAB OAuth 2.0 & Read-Only Budget/Category Sync Proxy ---
+  registerYnabRoutes(app, PORT);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

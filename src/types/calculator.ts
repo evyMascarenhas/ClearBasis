@@ -230,6 +230,7 @@ export interface MarketCompsReport {
 export type ActiveView =
   | 'calculator'
   | 'documents'
+  | 'ynab'
   | 'market'
   | 'breakdown'
   | 'amortization'
@@ -309,4 +310,111 @@ export interface WorkspaceSnapshotRecord {
   createdAtIso: string;
   updatedAtIso: string;
 }
+
+// --- YNAB Connector Types ---
+
+export type YnabTargetKey =
+  | 'ignore'
+  | 'annualPropertyTax'
+  | 'annualInsurance'
+  | 'monthlyCondoFees'
+  | 'monthlyMaintenance'
+  | 'monthlyOtherCarrying'
+  | 'mortgagePayment'
+  | 'extraMonthlyPrincipal'
+  | 'lumpSumPrincipal'
+  | 'buyerClosingDollar'
+  | 'fixedSellingCosts'
+  | 'improvement';
+
+export type YnabPreviewFieldKey =
+  | 'annualPropertyTax'
+  | 'annualInsurance'
+  | 'monthlyCondoFees'
+  | 'monthlyMaintenance'
+  | 'monthlyOtherCarrying'
+  | 'monthsOwned'
+  | 'extraMonthlyPrincipal'
+  | 'lumpSumPrincipal'
+  | 'buyerClosingDollar'
+  | 'fixedSellingCosts'
+  | 'remainingBalance'
+  | 'interestRate';
+
+export interface YnabCategoryMappingEntry {
+  target: YnabTargetKey;
+  improvementCategory?: ImprovementCategory;
+}
+
+export type YnabCategoryMappingMap = Record<string, YnabCategoryMappingEntry>;
+
+export interface YnabBudgetSummary {
+  id: string;
+  name: string;
+  lastModifiedOn: string;
+  currencyCode: string;
+}
+
+export interface YnabCategoryItem {
+  id: string;
+  groupId: string;
+  groupName: string;
+  name: string;
+  hidden: boolean;
+  budgeted: number;
+  activity: number;
+  balance: number;
+}
+
+export interface YnabAccountItem {
+  id: string;
+  name: string;
+  type: string;
+  closed: boolean;
+  balance: number;
+  debtInterestRate: number | null;
+}
+
+export interface YnabMappedFieldPreview {
+  fieldKey: YnabPreviewFieldKey;
+  value: number;
+  rawTotal: number;
+  transactionCount: number;
+  activeMonths: number;
+  annualized: boolean;
+  categoryNames: string[];
+  note: string;
+}
+
+export interface YnabMappedImprovementPreview {
+  id: string;
+  name: string;
+  category: ImprovementCategory;
+  cost: number;
+  transactionCount: number;
+  sourceCategoryName: string;
+  dateLabel: string;
+}
+
+export interface YnabMortgageSummary {
+  totalPaid: number;
+  averageMonthly: number;
+  distinctMonths: number;
+  transactionCount: number;
+  categoryNames: string[];
+}
+
+export interface YnabSyncPreviewResult {
+  budgetId: string;
+  budgetName: string;
+  sinceDate: string;
+  untilDate: string;
+  windowMonths: number;
+  totalTransactionsScanned: number;
+  mappedFields: YnabMappedFieldPreview[];
+  mappedImprovements: YnabMappedImprovementPreview[];
+  mortgageSummary: YnabMortgageSummary | null;
+  generatedAt: string;
+}
+
 

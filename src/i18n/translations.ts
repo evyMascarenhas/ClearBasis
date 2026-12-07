@@ -4,6 +4,8 @@ import {
   ImprovementCategory,
   Locale,
   PropertyType,
+  YnabPreviewFieldKey,
+  YnabTargetKey,
 } from '../types/calculator';
 
 export interface TranslationStrings {
@@ -13,13 +15,24 @@ export interface TranslationStrings {
   nav: {
     calculator: string;
     documents: string;
+    ynab: string;
     market: string;
     breakdown: string;
     amortization: string;
     scenarios: string;
     exportCsv: string;
     signIn: string;
+    signingIn: string;
     signOut: string;
+    accountMenuAria: string;
+    savedCalculations: string;
+    noSavedYet: string;
+    openCloudVault: string;
+    save: string;
+    saving: string;
+    saved: string;
+    saveTitleSignedIn: string;
+    saveTitleSignedOut: string;
     primaryNavAria: string;
     mobileNavAria: string;
     switchLanguageAria: string;
@@ -56,6 +69,16 @@ export interface TranslationStrings {
     addressValidationError: string;
     marketGenericError: string;
     marketRequestFailed: string;
+    confirmPresetTitle: string;
+    confirmPresetBody: string;
+    confirmPresetWarning: string;
+    confirmResetTitle: string;
+    confirmResetBody: string;
+    confirmCancel: string;
+    confirmReplaceBtn: string;
+    confirmResetBtn: string;
+    autoSaveCloudActive: string;
+    autoSaveLocalNote: string;
   };
   categories: Record<ImprovementCategory, string>;
   propertyTypes: Record<PropertyType, string>;
@@ -584,6 +607,93 @@ export interface TranslationStrings {
     upgradesShort: string;
     cloudErrorFallback: string;
   };
+  ynab: {
+    backToCalc: string;
+    title: string;
+    subtitle: string;
+    readOnlyNote: string;
+    connectTitle: string;
+    connectBody: string;
+    connectBtn: string;
+    connectingBtn: string;
+    disconnectBtn: string;
+    connectedStatus: string;
+    popupBlockedError: string;
+    notConfiguredTitle: string;
+    notConfiguredBody: string;
+    redirectUriLabel: string;
+    copyUriBtn: string;
+    copiedUriBtn: string;
+    setupStepsTitle: string;
+    setupStep1: string;
+    setupStep2: string;
+    setupStep3: string;
+    budgetLabel: string;
+    refreshBtn: string;
+    loadingBudgets: string;
+    noBudgetsFound: string;
+    dateRangeLabel: string;
+    rangeLast12m: string;
+    rangeYtd: string;
+    rangeLast24m: string;
+    rangeAllTime: string;
+    rangeCustom: string;
+    sinceLabel: string;
+    untilLabel: string;
+    mortgageAccountLabel: string;
+    mortgageAccountNone: string;
+    mortgageAccountHint: string;
+    includeMortgageMonthsLabel: string;
+    mappingHeading: string;
+    mappingSubtitle: string;
+    searchCategoriesPlaceholder: string;
+    showMappedOnly: string;
+    showHiddenCategories: string;
+    autoSuggestBtn: string;
+    clearMappingsBtn: string;
+    mappedCountSummary: string;
+    colCategoryGroup: string;
+    colYnabCategory: string;
+    colCurrentActivity: string;
+    colMapsTo: string;
+    colUpgradeType: string;
+    noCategoriesMatch: string;
+    improvementModeLabel: string;
+    modeByCategory: string;
+    modeByTransaction: string;
+    minAmountLabel: string;
+    previewBtn: string;
+    previewingBtn: string;
+    previewHeading: string;
+    previewSubtitle: string;
+    transactionsScanned: string;
+    windowMonthsLabel: string;
+    mortgageSummaryTitle: string;
+    mortgageTotalPaid: string;
+    mortgageAvgMonthly: string;
+    mortgageDistinctMonths: string;
+    fieldsPreviewHeading: string;
+    improvementsPreviewHeading: string;
+    improvementsModeReplaceNote: string;
+    replaceExistingImprovements: string;
+    colField: string;
+    colCurrentValue: string;
+    colYnabValue: string;
+    colDetails: string;
+    colUpgrade: string;
+    colSourceCat: string;
+    colCost: string;
+    annualizedTag: string;
+    noPreviewMatches: string;
+    selectAll: string;
+    deselectAll: string;
+    applySelectedBtn: string;
+    appliedTitle: string;
+    appliedBody: string;
+    goToCalculatorBtn: string;
+    targets: Record<YnabTargetKey, string>;
+    previewFieldLabels: Record<YnabPreviewFieldKey, string>;
+  };
 }
 
 export const TRANSLATIONS: Record<Locale, TranslationStrings> = {
@@ -594,13 +704,24 @@ export const TRANSLATIONS: Record<Locale, TranslationStrings> = {
     nav: {
       calculator: 'Calculator',
       documents: 'Documents',
+      ynab: 'YNAB',
       market: 'Market Comps',
       breakdown: 'Cost Breakdown',
       amortization: 'Amortization',
       scenarios: 'Price Scenarios',
       exportCsv: 'Export CSV',
       signIn: 'Sign In',
+      signingIn: 'Signing in...',
       signOut: 'Sign Out',
+      accountMenuAria: 'Account menu',
+      savedCalculations: 'Saved Calculations',
+      noSavedYet: 'Edits save automatically once you start working.',
+      openCloudVault: 'Manage Cloud Vault',
+      save: 'Save',
+      saving: 'Saving...',
+      saved: 'Saved',
+      saveTitleSignedIn: 'Save changes to your cloud account now (auto-saves continuously)',
+      saveTitleSignedOut: 'Sign in with Google to save your calculations to the cloud',
       primaryNavAria: 'Primary navigation',
       mobileNavAria: 'Mobile navigation',
       switchLanguageAria: 'Switch language',
@@ -639,6 +760,19 @@ export const TRANSLATIONS: Record<Locale, TranslationStrings> = {
       addressValidationError: 'Please enter a street address, neighbourhood, or postal code.',
       marketGenericError: 'Could not retrieve comparable market data for this address.',
       marketRequestFailed: 'Unable to complete the market comparison request. Please try again.',
+      confirmPresetTitle: 'Replace all current values?',
+      confirmPresetBody:
+        'Loading the "{preset}" pre-fill example will overwrite every value currently entered in the calculator.',
+      confirmPresetWarning:
+        'Your current purchase price, mortgage terms, payments made, capital improvements, carrying costs, and selling assumptions will all be replaced.',
+      confirmResetTitle: 'Reset all calculator values?',
+      confirmResetBody:
+        'Resetting will replace every value currently entered in the calculator with the default Canadian example.',
+      confirmCancel: 'Cancel',
+      confirmReplaceBtn: 'Replace All Values',
+      confirmResetBtn: 'Reset All Values',
+      autoSaveCloudActive: 'Auto-saving edits to your account',
+      autoSaveLocalNote: 'Saved in this browser · Sign in to sync across devices',
     },
     categories: {
       kitchen_bath: 'Kitchen & Bath',
@@ -1236,6 +1370,129 @@ export const TRANSLATIONS: Record<Locale, TranslationStrings> = {
       upgradesShort: '{count} upgrades',
       cloudErrorFallback: 'Cloud sync encountered an error. Please try again.',
     },
+    ynab: {
+      backToCalc: 'Back to Calculator',
+      title: 'YNAB Expense Connector',
+      subtitle:
+        'Connect your YNAB budget in read-only mode, map your housing categories to ClearBasis fields, and pre-fill real taxes, mortgage payments, carrying costs, and renovations.',
+      readOnlyNote:
+        'Read-only OAuth access — ClearBasis never modifies your YNAB budget and keeps OAuth tokens on the server only for your active session.',
+      connectTitle: 'Connect your YNAB account',
+      connectBody:
+        'Authorize read-only access to fetch your YNAB budgets, categories, loan balances, and housing transactions.',
+      connectBtn: 'Connect YNAB',
+      connectingBtn: 'Waiting for YNAB...',
+      disconnectBtn: 'Disconnect',
+      connectedStatus: 'Connected to YNAB (read-only)',
+      popupBlockedError:
+        'Your browser blocked the YNAB sign-in popup. Please allow popups for this site and try again.',
+      notConfiguredTitle: 'YNAB OAuth app credentials required',
+      notConfiguredBody:
+        'Before connecting, register a YNAB OAuth application and add YNAB_CLIENT_ID and YNAB_CLIENT_SECRET in Settings > Secrets.',
+      redirectUriLabel: 'OAuth Redirect URI',
+      copyUriBtn: 'Copy URI',
+      copiedUriBtn: 'Copied',
+      setupStepsTitle: 'Quick setup',
+      setupStep1: 'Open YNAB Developer Settings (app.ynab.com/settings/developer) and create a new OAuth Application.',
+      setupStep2: 'Paste the Redirect URI below into your YNAB OAuth Application settings.',
+      setupStep3: 'Add YNAB_CLIENT_ID and YNAB_CLIENT_SECRET in Settings > Secrets, then click Connect YNAB.',
+      budgetLabel: 'YNAB Budget',
+      refreshBtn: 'Refresh',
+      loadingBudgets: 'Loading your YNAB budgets...',
+      noBudgetsFound: 'No budgets were returned by your YNAB account.',
+      dateRangeLabel: 'Transaction Date Range',
+      rangeLast12m: 'Last 12 Months',
+      rangeYtd: 'Year to Date',
+      rangeLast24m: 'Last 24 Months',
+      rangeAllTime: 'Last 5 Years',
+      rangeCustom: 'Custom',
+      sinceLabel: 'From',
+      untilLabel: 'To',
+      mortgageAccountLabel: 'Optional YNAB Mortgage / Loan Account',
+      mortgageAccountNone: 'None (keep manual payoff balance)',
+      mortgageAccountHint:
+        'Select a tracking loan account to sync your current remaining mortgage payoff balance and recorded interest rate.',
+      includeMortgageMonthsLabel:
+        'Also estimate Months Owned from distinct months with mapped mortgage payments',
+      mappingHeading: 'Map YNAB Categories to ClearBasis',
+      mappingSubtitle:
+        'Choose which calculator expense each YNAB category represents. Your category mappings are saved automatically for this budget.',
+      searchCategoriesPlaceholder: 'Filter categories or groups...',
+      showMappedOnly: 'Mapped only',
+      showHiddenCategories: 'Show hidden',
+      autoSuggestBtn: 'Auto-Suggest Mappings',
+      clearMappingsBtn: 'Clear Mappings',
+      mappedCountSummary: '{count} mapped of {total} categories',
+      colCategoryGroup: 'Category Group',
+      colYnabCategory: 'YNAB Category',
+      colCurrentActivity: 'Month Activity',
+      colMapsTo: 'Maps To ClearBasis Field',
+      colUpgradeType: 'Upgrade Type',
+      noCategoriesMatch: 'No categories match the current filter.',
+      improvementModeLabel: 'Renovation Import Mode',
+      modeByCategory: 'Group by YNAB Category',
+      modeByTransaction: 'Individual Transactions',
+      minAmountLabel: 'Min tx ($)',
+      previewBtn: 'Calculate Preview from YNAB',
+      previewingBtn: 'Syncing transactions...',
+      previewHeading: 'Review & Apply YNAB Figures',
+      previewSubtitle:
+        'Verify every calculated amount before pre-filling your ClearBasis break-even model.',
+      transactionsScanned: '{count} transactions scanned',
+      windowMonthsLabel: '{months}-month window',
+      mortgageSummaryTitle: 'Mapped Mortgage Payments Summary',
+      mortgageTotalPaid: 'Total Mortgage Cash Paid',
+      mortgageAvgMonthly: 'Average Monthly Payment',
+      mortgageDistinctMonths: 'Distinct Payment Months',
+      fieldsPreviewHeading: 'Expense & Mortgage Fields ({count})',
+      improvementsPreviewHeading: 'Home Improvements from YNAB ({count})',
+      improvementsModeReplaceNote: 'Checked items are added to your improvements list.',
+      replaceExistingImprovements: 'Replace existing improvements instead of appending',
+      colField: 'Calculator Field',
+      colCurrentValue: 'Current',
+      colYnabValue: 'From YNAB',
+      colDetails: 'Calculation Basis',
+      colUpgrade: 'Improvement',
+      colSourceCat: 'YNAB Category / Date',
+      colCost: 'Cost (CAD)',
+      annualizedTag: 'Annualized',
+      noPreviewMatches:
+        'No outflow transactions were found for your mapped categories in the selected date range.',
+      selectAll: 'Select all',
+      deselectAll: 'Deselect all',
+      applySelectedBtn: 'Pre-Fill Calculator ({count})',
+      appliedTitle: 'YNAB data applied to calculator',
+      appliedBody: 'Updated {fields} field(s) and imported {upgrades} improvement item(s).',
+      goToCalculatorBtn: 'View Updated Calculator',
+      targets: {
+        ignore: 'Do not import',
+        annualPropertyTax: 'Annual Property Taxes ($/yr)',
+        annualInsurance: 'Annual Home Insurance ($/yr)',
+        monthlyCondoFees: 'Monthly Condo / Strata Fees ($/mo)',
+        monthlyMaintenance: 'Monthly Maintenance & Repairs ($/mo)',
+        monthlyOtherCarrying: 'Other Monthly Carrying / Utilities ($/mo)',
+        mortgagePayment: 'Mortgage Payments (tracking & months)',
+        extraMonthlyPrincipal: 'Extra Monthly Principal ($/mo)',
+        lumpSumPrincipal: 'Lump-Sum Mortgage Prepayment ($)',
+        buyerClosingDollar: 'Buyer Closing / Notary / Welcome Tax ($)',
+        fixedSellingCosts: 'Fixed Selling / Staging / Legal Costs ($)',
+        improvement: 'Home Improvement / Renovation ($)',
+      },
+      previewFieldLabels: {
+        annualPropertyTax: 'Annual Property & School Taxes',
+        annualInsurance: 'Annual Home Insurance',
+        monthlyCondoFees: 'Monthly Condo / Strata Fees',
+        monthlyMaintenance: 'Monthly Maintenance & Repairs',
+        monthlyOtherCarrying: 'Other Monthly Carrying Costs',
+        monthsOwned: 'Months Owned (from Mortgage Payments)',
+        extraMonthlyPrincipal: 'Extra Monthly Principal',
+        lumpSumPrincipal: 'Lump-Sum Principal Prepayment',
+        buyerClosingDollar: 'Buyer Closing & Transfer Costs',
+        fixedSellingCosts: 'Fixed Selling Costs',
+        remainingBalance: 'Remaining Mortgage Balance',
+        interestRate: 'Mortgage Interest Rate (%)',
+      },
+    },
   },
 
   fr: {
@@ -1245,13 +1502,24 @@ export const TRANSLATIONS: Record<Locale, TranslationStrings> = {
     nav: {
       calculator: 'Calculateur',
       documents: 'Documents',
+      ynab: 'YNAB',
       market: 'Comparables',
       breakdown: 'Détail des coûts',
       amortization: 'Amortissement',
       scenarios: 'Scénarios',
       exportCsv: 'Exporter CSV',
       signIn: 'Connexion',
+      signingIn: 'Connexion...',
       signOut: 'Déconnexion',
+      accountMenuAria: 'Menu du compte',
+      savedCalculations: 'Calculs enregistrés',
+      noSavedYet: 'Vos modifications sont enregistrées automatiquement.',
+      openCloudVault: 'Gérer le coffre infonuagique',
+      save: 'Enregistrer',
+      saving: 'Enregistrement...',
+      saved: 'Enregistré',
+      saveTitleSignedIn: 'Enregistrer maintenant dans votre compte (sauvegarde automatique active)',
+      saveTitleSignedOut: 'Connectez-vous avec Google pour enregistrer dans le nuage',
       primaryNavAria: 'Navigation principale',
       mobileNavAria: 'Navigation mobile',
       switchLanguageAria: 'Changer de langue',
@@ -1290,6 +1558,19 @@ export const TRANSLATIONS: Record<Locale, TranslationStrings> = {
       addressValidationError: 'Veuillez saisir une adresse civique, un quartier ou un code postal.',
       marketGenericError: 'Impossible de récupérer les données comparables pour cette adresse.',
       marketRequestFailed: 'Impossible de compléter la recherche de comparables. Veuillez réessayer.',
+      confirmPresetTitle: 'Remplacer toutes les valeurs actuelles ?',
+      confirmPresetBody:
+        'L’application de l’exemple prérempli « {preset} » remplacera chaque valeur actuellement saisie dans le calculateur.',
+      confirmPresetWarning:
+        'Votre prix d’achat, votre hypothèque, vos paiements effectués, vos rénovations, vos frais de détention et vos frais de vente actuels seront tous remplacés.',
+      confirmResetTitle: 'Réinitialiser toutes les valeurs ?',
+      confirmResetBody:
+        'La réinitialisation remplacera toutes les valeurs actuellement saisies par l’exemple canadien par défaut.',
+      confirmCancel: 'Annuler',
+      confirmReplaceBtn: 'Tout remplacer',
+      confirmResetBtn: 'Tout réinitialiser',
+      autoSaveCloudActive: 'Sauvegarde automatique dans votre compte',
+      autoSaveLocalNote: 'Enregistré dans ce navigateur · Connectez-vous pour synchroniser',
     },
     categories: {
       kitchen_bath: 'Cuisine et salle de bain',
@@ -1889,6 +2170,129 @@ export const TRANSLATIONS: Record<Locale, TranslationStrings> = {
       fieldsShort: '{count} champs',
       upgradesShort: '{count} travaux',
       cloudErrorFallback: 'Erreur de synchronisation infonuagique. Veuillez réessayer.',
+    },
+    ynab: {
+      backToCalc: 'Retour au calculateur',
+      title: 'Connecteur YNAB',
+      subtitle:
+        'Connectez votre budget YNAB en lecture seule, associez vos catégories résidentielles aux champs ClearBasis et préremplissez vos taxes, paiements hypothécaires, frais courants et rénovations.',
+      readOnlyNote:
+        'Accès OAuth en lecture seule — ClearBasis ne modifie jamais votre budget YNAB et conserve les jetons uniquement côté serveur pendant votre session active.',
+      connectTitle: 'Connecter votre compte YNAB',
+      connectBody:
+        'Autorisez l’accès en lecture seule pour importer vos budgets, catégories, soldes de prêt et dépenses résidentielles.',
+      connectBtn: 'Connecter YNAB',
+      connectingBtn: 'En attente de YNAB...',
+      disconnectBtn: 'Déconnecter',
+      connectedStatus: 'Connecté à YNAB (lecture seule)',
+      popupBlockedError:
+        'Votre navigateur a bloqué la fenêtre de connexion YNAB. Veuillez autoriser les fenêtres contextuelles pour ce site et réessayer.',
+      notConfiguredTitle: 'Identifiants OAuth YNAB requis',
+      notConfiguredBody:
+        'Avant de vous connecter, créez une application OAuth YNAB et ajoutez YNAB_CLIENT_ID et YNAB_CLIENT_SECRET dans Paramètres > Secrets.',
+      redirectUriLabel: 'URL de redirection OAuth',
+      copyUriBtn: 'Copier l’URL',
+      copiedUriBtn: 'Copiée',
+      setupStepsTitle: 'Configuration rapide',
+      setupStep1: 'Ouvrez les paramètres développeur YNAB (app.ynab.com/settings/developer) et créez une application OAuth.',
+      setupStep2: 'Collez l’URL de redirection ci-dessous dans les paramètres de votre application OAuth YNAB.',
+      setupStep3: 'Ajoutez YNAB_CLIENT_ID et YNAB_CLIENT_SECRET dans Paramètres > Secrets, puis cliquez sur Connecter YNAB.',
+      budgetLabel: 'Budget YNAB',
+      refreshBtn: 'Actualiser',
+      loadingBudgets: 'Chargement de vos budgets YNAB...',
+      noBudgetsFound: 'Aucun budget trouvé dans votre compte YNAB.',
+      dateRangeLabel: 'Période des transactions',
+      rangeLast12m: '12 derniers mois',
+      rangeYtd: 'Depuis le début de l’année',
+      rangeLast24m: '24 derniers mois',
+      rangeAllTime: '5 dernières années',
+      rangeCustom: 'Personnalisée',
+      sinceLabel: 'Du',
+      untilLabel: 'Au',
+      mortgageAccountLabel: 'Compte hypothécaire / prêt YNAB (optionnel)',
+      mortgageAccountNone: 'Aucun (conserver le solde manuel)',
+      mortgageAccountHint:
+        'Sélectionnez un compte de prêt suivi dans YNAB pour importer le solde hypothécaire restant et le taux d’intérêt enregistré.',
+      includeMortgageMonthsLabel:
+        'Estimer aussi les mois de détention à partir des mois distincts avec paiements hypothécaires',
+      mappingHeading: 'Associer vos catégories YNAB à ClearBasis',
+      mappingSubtitle:
+        'Indiquez à quelle dépense correspond chaque catégorie YNAB. Vos associations sont mémorisées automatiquement pour ce budget.',
+      searchCategoriesPlaceholder: 'Filtrer les catégories ou groupes...',
+      showMappedOnly: 'Associées seulement',
+      showHiddenCategories: 'Afficher masquées',
+      autoSuggestBtn: 'Suggérer automatiquement',
+      clearMappingsBtn: 'Tout effacer',
+      mappedCountSummary: '{count} associée(s) sur {total} catégories',
+      colCategoryGroup: 'Groupe de catégories',
+      colYnabCategory: 'Catégorie YNAB',
+      colCurrentActivity: 'Activité du mois',
+      colMapsTo: 'Champ ClearBasis',
+      colUpgradeType: 'Type de travaux',
+      noCategoriesMatch: 'Aucune catégorie ne correspond au filtre actuel.',
+      improvementModeLabel: 'Mode d’importation des rénovations',
+      modeByCategory: 'Grouper par catégorie YNAB',
+      modeByTransaction: 'Transactions individuelles',
+      minAmountLabel: 'Min. ($)',
+      previewBtn: 'Calculer l’aperçu depuis YNAB',
+      previewingBtn: 'Synchronisation des transactions...',
+      previewHeading: 'Réviser et appliquer les montants YNAB',
+      previewSubtitle:
+        'Vérifiez chaque montant calculé avant de préremplir votre modèle de seuil de rentabilité ClearBasis.',
+      transactionsScanned: '{count} transactions analysées',
+      windowMonthsLabel: 'Période de {months} mois',
+      mortgageSummaryTitle: 'Sommaire des paiements hypothécaires associés',
+      mortgageTotalPaid: 'Total payé en hypothèque',
+      mortgageAvgMonthly: 'Paiement mensuel moyen',
+      mortgageDistinctMonths: 'Mois de paiement distincts',
+      fieldsPreviewHeading: 'Dépenses et hypothèque ({count})',
+      improvementsPreviewHeading: 'Rénovations importées de YNAB ({count})',
+      improvementsModeReplaceNote: 'Les éléments cochés sont ajoutés à votre liste de travaux.',
+      replaceExistingImprovements: 'Remplacer la liste actuelle de travaux au lieu d’ajouter',
+      colField: 'Champ du calculateur',
+      colCurrentValue: 'Actuel',
+      colYnabValue: 'Depuis YNAB',
+      colDetails: 'Base de calcul',
+      colUpgrade: 'Rénovation',
+      colSourceCat: 'Catégorie YNAB / Date',
+      colCost: 'Coût (CAD)',
+      annualizedTag: 'Annualisé',
+      noPreviewMatches:
+        'Aucune dépense n’a été trouvée pour vos catégories associées sur cette période.',
+      selectAll: 'Tout sélectionner',
+      deselectAll: 'Tout désélectionner',
+      applySelectedBtn: 'Préremplir le calculateur ({count})',
+      appliedTitle: 'Données YNAB appliquées au calculateur',
+      appliedBody: '{fields} champ(s) mis à jour et {upgrades} rénovation(s) importée(s).',
+      goToCalculatorBtn: 'Voir le calculateur mis à jour',
+      targets: {
+        ignore: 'Ne pas importer',
+        annualPropertyTax: 'Taxes foncières annuelles ($/an)',
+        annualInsurance: 'Assurance habitation annuelle ($/an)',
+        monthlyCondoFees: 'Frais de condo / copropriété ($/mois)',
+        monthlyMaintenance: 'Entretien et réparations ($/mois)',
+        monthlyOtherCarrying: 'Autres frais courants / services ($/mois)',
+        mortgagePayment: 'Paiements hypothécaires (suivi et mois)',
+        extraMonthlyPrincipal: 'Capital supplémentaire mensuel ($/mois)',
+        lumpSumPrincipal: 'Remboursement forfaitaire de capital ($)',
+        buyerClosingDollar: 'Frais d’acquisition / notaire / bienvenue ($)',
+        fixedSellingCosts: 'Frais fixes de vente / mise en valeur ($)',
+        improvement: 'Rénovation / amélioration majeure ($)',
+      },
+      previewFieldLabels: {
+        annualPropertyTax: 'Taxes municipales et scolaires annuelles',
+        annualInsurance: 'Assurance habitation annuelle',
+        monthlyCondoFees: 'Frais de condo mensuels',
+        monthlyMaintenance: 'Entretien et réparations mensuels',
+        monthlyOtherCarrying: 'Autres frais courants mensuels',
+        monthsOwned: 'Mois de détention (paiements hypothécaires)',
+        extraMonthlyPrincipal: 'Capital supplémentaire mensuel',
+        lumpSumPrincipal: 'Remboursement forfaitaire de capital',
+        buyerClosingDollar: 'Frais d’acquisition et de mutation',
+        fixedSellingCosts: 'Frais fixes de vente',
+        remainingBalance: 'Solde hypothécaire restant',
+        interestRate: 'Taux d’intérêt hypothécaire (%)',
+      },
     },
   },
 };

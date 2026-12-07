@@ -38,7 +38,7 @@ service cloud.firestore {
     }
 
     function isValidInputMode(mode) {
-      return mode is string && mode.size() >= 6 && mode.size() <= 7 && (mode == 'percent' || mode == 'dollar');
+      return mode is string && mode.size() <= 7 && mode in ['percent', 'dollar'];
     }
 
     function parentUserExistsAndMatches(userId) {
@@ -48,8 +48,10 @@ service cloud.firestore {
 
     // --- Entity Validation Blueprints (Anti-Update-Gap) ---
     function isValidUserAccount(data, userId) {
-      return data.keys().hasAll(['uid', 'locale', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'locale', 'createdAt', 'updatedAt']) &&
+      let allowed = ['uid', 'locale', 'createdAt', 'updatedAt'];
+      let k = data.keys();
+      return k.hasAll(allowed) &&
+        k.hasOnly(allowed) &&
         isValidId(data.uid) &&
         data.uid == request.auth.uid &&
         data.uid == userId &&
@@ -59,115 +61,85 @@ service cloud.firestore {
     }
 
     function isValidWorkspaceInputs(inp) {
-      return inp is map &&
-        inp.keys().hasAll([
-          'purchasePrice',
-          'downPaymentMode',
-          'downPaymentValue',
-          'includeCmhcInsurance',
-          'buyerClosingMode',
-          'buyerClosingValue',
-          'interestRate',
-          'loanTermYears',
-          'monthsOwned',
-          'extraMonthlyPrincipal',
-          'lumpSumPrincipal',
-          'useCustomBalanceOverride',
-          'customRemainingBalance',
-          'improvements',
-          'includeCarryingCosts',
-          'propertyTaxMode',
-          'propertyTaxValue',
-          'annualInsurance',
-          'monthlyCondoFees',
-          'maintenanceMode',
-          'maintenanceValue',
-          'monthlyOtherCarrying',
-          'includeRentOffset',
-          'monthlyEquivalentRent',
-          'listingAgentPercent',
-          'buyerAgentPercent',
-          'sellerClosingPercent',
-          'fixedSellingCosts',
-          'taxStatus',
-          'marginalTaxRate',
-          'targetProfitMarginPercent'
-        ]) &&
-        inp.keys().hasOnly([
-          'purchasePrice',
-          'downPaymentMode',
-          'downPaymentValue',
-          'includeCmhcInsurance',
-          'buyerClosingMode',
-          'buyerClosingValue',
-          'interestRate',
-          'loanTermYears',
-          'monthsOwned',
-          'extraMonthlyPrincipal',
-          'lumpSumPrincipal',
-          'useCustomBalanceOverride',
-          'customRemainingBalance',
-          'improvements',
-          'includeCarryingCosts',
-          'propertyTaxMode',
-          'propertyTaxValue',
-          'annualInsurance',
-          'monthlyCondoFees',
-          'maintenanceMode',
-          'maintenanceValue',
-          'monthlyOtherCarrying',
-          'includeRentOffset',
-          'monthlyEquivalentRent',
-          'listingAgentPercent',
-          'buyerAgentPercent',
-          'sellerClosingPercent',
-          'fixedSellingCosts',
-          'taxStatus',
-          'marginalTaxRate',
-          'targetProfitMarginPercent'
-        ]) &&
+      let allowed = [
+        'purchasePrice',
+        'downPaymentMode',
+        'downPaymentValue',
+        'includeCmhcInsurance',
+        'buyerClosingMode',
+        'buyerClosingValue',
+        'interestRate',
+        'loanTermYears',
+        'monthsOwned',
+        'extraMonthlyPrincipal',
+        'lumpSumPrincipal',
+        'useCustomBalanceOverride',
+        'customRemainingBalance',
+        'improvements',
+        'includeCarryingCosts',
+        'propertyTaxMode',
+        'propertyTaxValue',
+        'annualInsurance',
+        'monthlyCondoFees',
+        'maintenanceMode',
+        'maintenanceValue',
+        'monthlyOtherCarrying',
+        'includeRentOffset',
+        'monthlyEquivalentRent',
+        'listingAgentPercent',
+        'buyerAgentPercent',
+        'sellerClosingPercent',
+        'fixedSellingCosts',
+        'taxStatus',
+        'marginalTaxRate',
+        'targetProfitMarginPercent'
+      ];
+      let k = inp.keys();
+      return k.size() == 31 &&
+        k.hasOnly(allowed) &&
         inp.purchasePrice is number && inp.purchasePrice >= 0 && inp.purchasePrice <= 100000000 &&
         isValidInputMode(inp.downPaymentMode) &&
-        inp.downPaymentValue is number && inp.downPaymentValue >= 0 && inp.downPaymentValue <= 100000000 &&
+        inp.downPaymentValue is number &&
         inp.includeCmhcInsurance is bool &&
         isValidInputMode(inp.buyerClosingMode) &&
-        inp.buyerClosingValue is number && inp.buyerClosingValue >= 0 && inp.buyerClosingValue <= 100000000 &&
+        inp.buyerClosingValue is number &&
         inp.interestRate is number && inp.interestRate >= 0 && inp.interestRate <= 30 &&
         inp.loanTermYears is number && inp.loanTermYears >= 1 && inp.loanTermYears <= 50 &&
         inp.monthsOwned is number && inp.monthsOwned >= 0 && inp.monthsOwned <= 600 &&
-        inp.extraMonthlyPrincipal is number && inp.extraMonthlyPrincipal >= 0 && inp.extraMonthlyPrincipal <= 1000000 &&
-        inp.lumpSumPrincipal is number && inp.lumpSumPrincipal >= 0 && inp.lumpSumPrincipal <= 100000000 &&
+        inp.extraMonthlyPrincipal is number &&
+        inp.lumpSumPrincipal is number &&
         inp.useCustomBalanceOverride is bool &&
-        inp.customRemainingBalance is number && inp.customRemainingBalance >= 0 && inp.customRemainingBalance <= 100000000 &&
+        inp.customRemainingBalance is number &&
         inp.improvements is list && inp.improvements.size() <= 40 &&
         (inp.improvements.size() == 0 || inp.improvements[0] is map) &&
         inp.includeCarryingCosts is bool &&
         isValidInputMode(inp.propertyTaxMode) &&
-        inp.propertyTaxValue is number && inp.propertyTaxValue >= 0 && inp.propertyTaxValue <= 1000000 &&
-        inp.annualInsurance is number && inp.annualInsurance >= 0 && inp.annualInsurance <= 1000000 &&
-        inp.monthlyCondoFees is number && inp.monthlyCondoFees >= 0 && inp.monthlyCondoFees <= 100000 &&
+        inp.propertyTaxValue is number &&
+        inp.annualInsurance is number &&
+        inp.monthlyCondoFees is number &&
         isValidInputMode(inp.maintenanceMode) &&
-        inp.maintenanceValue is number && inp.maintenanceValue >= 0 && inp.maintenanceValue <= 1000000 &&
-        inp.monthlyOtherCarrying is number && inp.monthlyOtherCarrying >= 0 && inp.monthlyOtherCarrying <= 100000 &&
+        inp.maintenanceValue is number &&
+        inp.monthlyOtherCarrying is number &&
         inp.includeRentOffset is bool &&
-        inp.monthlyEquivalentRent is number && inp.monthlyEquivalentRent >= 0 && inp.monthlyEquivalentRent <= 100000 &&
-        inp.listingAgentPercent is number && inp.listingAgentPercent >= 0 && inp.listingAgentPercent <= 20 &&
-        inp.buyerAgentPercent is number && inp.buyerAgentPercent >= 0 && inp.buyerAgentPercent <= 20 &&
-        inp.sellerClosingPercent is number && inp.sellerClosingPercent >= 0 && inp.sellerClosingPercent <= 20 &&
-        inp.fixedSellingCosts is number && inp.fixedSellingCosts >= 0 && inp.fixedSellingCosts <= 10000000 &&
-        inp.taxStatus is string && inp.taxStatus.size() >= 10 && inp.taxStatus.size() <= 20 &&
-        (inp.taxStatus == 'principal_residence' || inp.taxStatus == 'investment') &&
-        inp.marginalTaxRate is number && inp.marginalTaxRate >= 0 && inp.marginalTaxRate <= 65 &&
-        inp.targetProfitMarginPercent is number && inp.targetProfitMarginPercent >= 0 && inp.targetProfitMarginPercent <= 500;
+        inp.monthlyEquivalentRent is number &&
+        inp.listingAgentPercent is number &&
+        inp.buyerAgentPercent is number &&
+        inp.sellerClosingPercent is number &&
+        inp.fixedSellingCosts is number &&
+        inp.taxStatus is string && inp.taxStatus.size() <= 20 &&
+        inp.taxStatus in ['principal_residence', 'investment'] &&
+        inp.marginalTaxRate is number &&
+        inp.targetProfitMarginPercent is number;
     }
 
     function isValidPropertyProfile(prof) {
-      return prof is map &&
-        prof.keys().hasAll(['address', 'propertyType', 'bedrooms', 'bathrooms', 'sqft', 'manualRealisticPrice']) &&
-        prof.keys().hasOnly(['address', 'propertyType', 'bedrooms', 'bathrooms', 'sqft', 'manualRealisticPrice']) &&
+      let allowed = ['address', 'propertyType', 'bedrooms', 'bathrooms', 'sqft', 'manualRealisticPrice'];
+      let k = prof.keys();
+      return k.size() == 6 &&
+        k.hasOnly(allowed) &&
         prof.address is string && prof.address.size() <= 220 &&
-        prof.propertyType is string && prof.propertyType.size() >= 5 && prof.propertyType.size() <= 20 &&
-        (prof.propertyType == 'single_family' || prof.propertyType == 'condo_townhome' || prof.propertyType == 'multi_family' || prof.propertyType == 'other') &&
+        prof.propertyType is string && prof.propertyType.size() <= 20 &&
+        prof.propertyType in ['single_family', 'condo_townhome', 'multi_family', 'other'] &&
         prof.bedrooms is number && prof.bedrooms >= 0 && prof.bedrooms <= 50 &&
         prof.bathrooms is number && prof.bathrooms >= 0 && prof.bathrooms <= 50 &&
         prof.sqft is number && prof.sqft >= 0 && prof.sqft <= 100000 &&
@@ -175,38 +147,29 @@ service cloud.firestore {
     }
 
     function isValidWorkspace(data, userId) {
-      return data.keys().hasAll([
-          'ownerId',
-          'title',
-          'address',
-          'locale',
-          'inputs',
-          'propertyProfile',
-          'fullBreakEvenPrice',
-          'targetSalePrice',
-          'createdAt',
-          'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerId',
-          'title',
-          'address',
-          'locale',
-          'inputs',
-          'propertyProfile',
-          'fullBreakEvenPrice',
-          'targetSalePrice',
-          'createdAt',
-          'updatedAt'
-        ]) &&
+      let allowed = [
+        'ownerId',
+        'title',
+        'address',
+        'locale',
+        'inputs',
+        'propertyProfile',
+        'fullBreakEvenPrice',
+        'targetSalePrice',
+        'createdAt',
+        'updatedAt'
+      ];
+      let k = data.keys();
+      return k.hasAll(allowed) &&
+        k.hasOnly(allowed) &&
         isValidId(data.ownerId) &&
         data.ownerId == request.auth.uid &&
         data.ownerId == userId &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
         data.address is string && data.address.size() <= 220 &&
         isValidLocale(data.locale) &&
-        isValidWorkspaceInputs(data.inputs) &&
-        isValidPropertyProfile(data.propertyProfile) &&
+        data.inputs is map && isValidWorkspaceInputs(data.inputs) &&
+        data.propertyProfile is map && isValidPropertyProfile(data.propertyProfile) &&
         data.fullBreakEvenPrice is number && data.fullBreakEvenPrice >= 0 && data.fullBreakEvenPrice <= 200000000 &&
         data.targetSalePrice is number && data.targetSalePrice >= 0 && data.targetSalePrice <= 500000000 &&
         data.createdAt is timestamp &&
@@ -215,37 +178,27 @@ service cloud.firestore {
 
     function isValidDocStatus(status) {
       return status is string &&
-        status.size() >= 7 && status.size() <= 14 &&
-        (status == 'pending_review' || status == 'applied' || status == 'archived');
+        status.size() <= 14 &&
+        status in ['pending_review', 'applied', 'archived'];
     }
 
     function isValidParsedDocument(data, userId) {
-      return data.keys().hasAll([
-          'ownerId',
-          'fileNames',
-          'documentSummary',
-          'locale',
-          'extractedFields',
-          'extractedImprovements',
-          'appliedFieldCount',
-          'appliedImprovementCount',
-          'status',
-          'createdAt',
-          'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'ownerId',
-          'fileNames',
-          'documentSummary',
-          'locale',
-          'extractedFields',
-          'extractedImprovements',
-          'appliedFieldCount',
-          'appliedImprovementCount',
-          'status',
-          'createdAt',
-          'updatedAt'
-        ]) &&
+      let allowed = [
+        'ownerId',
+        'fileNames',
+        'documentSummary',
+        'locale',
+        'extractedFields',
+        'extractedImprovements',
+        'appliedFieldCount',
+        'appliedImprovementCount',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ];
+      let k = data.keys();
+      return k.hasAll(allowed) &&
+        k.hasOnly(allowed) &&
         isValidId(data.ownerId) &&
         data.ownerId == request.auth.uid &&
         data.ownerId == userId &&

@@ -1,16 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { APIProvider } from '@vis.gl/react-google-maps';
-import { FileUp, RotateCcw } from 'lucide-react';
+import { FileUp, Link2, RotateCcw } from 'lucide-react';
 import { AmortizationView } from './components/AmortizationView';
 import { BreakEvenSidebar } from './components/BreakEvenSidebar';
 import { CalculatorForm } from './components/CalculatorForm';
+import { ConfirmReplaceModal } from './components/ConfirmReplaceModal';
 import { CostBreakdownView } from './components/CostBreakdownView';
 import { DocumentsView } from './components/DocumentsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Header } from './components/Header';
+import { Header, type SaveState } from './components/Header';
 import { MarketCompsView } from './components/MarketCompsView';
 import { ScenariosView } from './components/ScenariosView';
+import { YnabConnectorView } from './components/YnabConnectorView';
 import {
   auth,
   deleteParsedDocumentRecord,
@@ -23,8 +25,10 @@ import {
   saveWorkspaceSnapshot,
   signInWithGoogle,
   signOutUser,
+  updateWorkspaceSnapshot,
 } from './firebase';
 import { LocaleProvider, useLocale } from './i18n/LocaleContext';
+import { interpolate } from './i18n/translations';
 import {
   ActiveView,
   CalculatorInputs,
@@ -37,6 +41,8 @@ import {
   PresetScenario,
   PropertyProfile,
   WorkspaceSnapshotRecord,
+  YnabMappedFieldPreview,
+  YnabMappedImprovementPreview,
 } from './types/calculator';
 import {
   calculateBreakEvenMetrics,
@@ -128,10 +134,32 @@ function ClearBasisApp() {
   const [isLoadingCloud, setIsLoadingCloud] = useState(false);
   const [savedWorkspaces, setSavedWorkspaces] = useState<WorkspaceSnapshotRecord[]>([]);
   const [savedDocuments, setSavedDocuments] = useState<ParsedDocumentRecord[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
+  const [activeWorkspaceTitle, setActiveWorkspaceTitle] = useState<string>('');
+  const [saveState, setSaveState] = useState<SaveState>('idle');
+
+  // Confirmation dialog before pre-fill presets or reset overwrite current values
+  const [pendingReplaceAction, setPendingReplaceAction] = useState<
+    { type: 'preset'; presetId: string } | { type: 'reset' } | null
+  >(null);
+
+  // Opaque YNAB session token kept strictly in JS memory (never written to browser storage)
+  const [ynabSessionToken, setYnabSessionToken] = useState<string | null>(null);
+
+  const hasUserEditedRef = useRef(false);
+  const lastSavedSignatureRef = useRef<string>('');
+  const pendingSaveAfterSignInRef = useRef(false);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const isSavingRef = useRef(false);
 
   const metrics = useMemo(() => calculateBreakEvenMetrics(inputs), [inputs]);
   const fmt = (val: number, sign = false) => formatCurrency(val, sign, locale);
   const fmtPct = (val: number, dec = 1, sign = false) => formatPercent(val, dec, sign, locale);
+
+  const currentStateSignature = useMemo(
+    () => JSON.stringify({ inputs, propertyProfile }),
+    [inputs, propertyProfile]
+  );
 
   // Firebase auth subscription
   useEffect(() => {
@@ -148,6 +176,9 @@ function ClearBasisApp() {
     if (!user) {
       setSavedWorkspaces([]);
       setSavedDocuments([]);
+      setActiveWorkspaceId(null);
+      setActiveWorkspaceTitle('');
+      setSaveState('idle');
       setCloudError(null);
       return;
     }
@@ -163,9 +194,40 @@ function ClearBasisApp() {
           listSavedWorkspaces(user.uid),
           listParsedDocuments(user.uid),
         ]);
-        if (!cancelled) {
-          setSavedWorkspaces(workspaces);
-          setSavedDocuments(documents);
+        if (cancelled) return;
+        setSavedWorkspaces(workspaces);
+        setSavedDocuments(documents);
+
+        // If user hasn't edited locally yet and didn't click Save while signed out,
+        // restore their most recently saved cloud calculation automatically.
+        if (
+          !hasUserEditedRef.current &&
+          !pendingSaveAfterSignInRef.current &&
+          workspaces.length > 0
+        ) {
+          const latest = workspaces[0];
+          const restoredInputs: CalculatorInputs = {
+            ...DEFAULT_INPUTS,
+            ...latest.inputs,
+            improvements: Array.isArray(latest.inputs?.improvements)
+              ? latest.inputs.improvements
+              : [],
+          };
+          const restoredProfile: PropertyProfile = {
+            ...DEFAULT_PROPERTY_PROFILE,
+            ...latest.propertyProfile,
+          };
+          setActivePresetId(null);
+          setCustomSimulatedPrice(null);
+          setInputs(restoredInputs);
+          setPropertyProfile(restoredProfile);
+          setActiveWorkspaceId(latest.id);
+          setActiveWorkspaceTitle(latest.title);
+          lastSavedSignatureRef.current = JSON.stringify({
+            inputs: restoredInputs,
+            propertyProfile: restoredProfile,
+          });
+          setSaveState('saved');
         }
       } catch (err: unknown) {
         console.error('Failed to load cloud vault:', err);
@@ -181,6 +243,106 @@ function ClearBasisApp() {
       cancelled = true;
     };
   }, [authReady, user, locale, t.documents.cloudErrorFallback]);
+
+  const persistCurrentWorkspace = useCallback(async () => {
+    if (!user || isSavingRef.current) return;
+    isSavingRef.current = true;
+    setSaveState('saving');
+    setCloudError(null);
+
+    const signatureAtSave = currentStateSignature;
+    const derivedTitle =
+      activeWorkspaceTitle.trim() ||
+      propertyProfile.address.trim().slice(0, 100) ||
+      `${formatCurrency(inputs.purchasePrice, false, locale)} (${inputs.monthsOwned} ${t.form.moShort})`;
+
+    try {
+      if (activeWorkspaceId) {
+        const updated = await updateWorkspaceSnapshot({
+          uid: user.uid,
+          workspaceId: activeWorkspaceId,
+          title: derivedTitle,
+          locale,
+          inputs,
+          propertyProfile,
+          fullBreakEvenPrice: metrics.fullBreakEvenPrice,
+          targetSalePrice: metrics.targetSalePrice,
+        });
+        setSavedWorkspaces((prev) => [
+          updated,
+          ...prev.filter((w) => w.id !== updated.id),
+        ]);
+        setActiveWorkspaceTitle(updated.title);
+      } else {
+        const created = await saveWorkspaceSnapshot({
+          uid: user.uid,
+          title: derivedTitle,
+          locale,
+          inputs,
+          propertyProfile,
+          fullBreakEvenPrice: metrics.fullBreakEvenPrice,
+          targetSalePrice: metrics.targetSalePrice,
+        });
+        setActiveWorkspaceId(created.id);
+        setActiveWorkspaceTitle(created.title);
+        setSavedWorkspaces((prev) => [created, ...prev]);
+      }
+
+      lastSavedSignatureRef.current = signatureAtSave;
+      setSaveState('saved');
+    } catch {
+      setCloudError(t.documents.cloudErrorFallback);
+      setSaveState('dirty');
+    } finally {
+      isSavingRef.current = false;
+    }
+  }, [
+    user,
+    currentStateSignature,
+    activeWorkspaceId,
+    activeWorkspaceTitle,
+    propertyProfile,
+    inputs,
+    locale,
+    metrics.fullBreakEvenPrice,
+    metrics.targetSalePrice,
+    t.form.moShort,
+    t.documents.cloudErrorFallback,
+  ]);
+
+  // Flush immediate save if user clicked Save while signed out and just completed sign-in
+  useEffect(() => {
+    if (!authReady || !user || isLoadingCloud) return;
+    if (pendingSaveAfterSignInRef.current) {
+      pendingSaveAfterSignInRef.current = false;
+      hasUserEditedRef.current = true;
+      void persistCurrentWorkspace();
+    }
+  }, [authReady, user, isLoadingCloud, persistCurrentWorkspace]);
+
+  // Continuous debounced cloud auto-save whenever edits are made while signed in
+  useEffect(() => {
+    if (!authReady || !user || isLoadingCloud) return;
+    if (!hasUserEditedRef.current) return;
+    if (currentStateSignature === lastSavedSignatureRef.current) return;
+
+    setSaveState('dirty');
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      void persistCurrentWorkspace();
+    }, 1200);
+
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [authReady, user, isLoadingCloud, currentStateSignature, persistCurrentWorkspace]);
 
   // Sync preset default improvement labels when user switches EN <-> FR while on an unmodified preset
   useEffect(() => {
@@ -225,30 +387,45 @@ function ClearBasisApp() {
     key: K,
     value: CalculatorInputs[K]
   ) => {
+    hasUserEditedRef.current = true;
     setActivePresetId(null);
     setCustomSimulatedPrice(null);
     setInputs((prev) => ({ ...prev, [key]: value }));
   };
 
   const handlePatchFields = (patch: Partial<CalculatorInputs>) => {
+    hasUserEditedRef.current = true;
     setActivePresetId(null);
     setCustomSimulatedPrice(null);
     setInputs((prev) => ({ ...prev, ...patch }));
   };
 
-  const handleSelectPreset = (presetId: string) => {
-    const preset = PRESET_SCENARIOS.find((p) => p.id === presetId);
-    if (!preset) return;
-    setActivePresetId(preset.id);
-    setCustomSimulatedPrice(null);
-    setInputs(applyPresetLocale(preset, locale));
+  const handleRequestSelectPreset = (presetId: string) => {
+    setPendingReplaceAction({ type: 'preset', presetId });
   };
 
-  const handleReset = () => {
-    const defaultPreset = PRESET_SCENARIOS[0];
-    setActivePresetId(defaultPreset.id);
+  const handleRequestReset = () => {
+    setPendingReplaceAction({ type: 'reset' });
+  };
+
+  const handleConfirmReplaceAction = () => {
+    if (!pendingReplaceAction) return;
+    hasUserEditedRef.current = true;
     setCustomSimulatedPrice(null);
-    setInputs(applyPresetLocale(defaultPreset, locale));
+
+    if (pendingReplaceAction.type === 'preset') {
+      const preset = PRESET_SCENARIOS.find((p) => p.id === pendingReplaceAction.presetId);
+      if (preset) {
+        setActivePresetId(preset.id);
+        setInputs(applyPresetLocale(preset, locale));
+      }
+    } else {
+      const defaultPreset = PRESET_SCENARIOS[0];
+      setActivePresetId(defaultPreset.id);
+      setInputs(applyPresetLocale(defaultPreset, locale));
+    }
+
+    setPendingReplaceAction(null);
   };
 
   const handleExportCsv = () => {
@@ -278,6 +455,7 @@ function ClearBasisApp() {
   };
 
   const handleUpdatePropertyProfile = (patch: Partial<PropertyProfile>) => {
+    hasUserEditedRef.current = true;
     setPropertyProfile((prev) => ({ ...prev, ...patch }));
   };
 
@@ -336,12 +514,16 @@ function ClearBasisApp() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleSignIn = async () => {
+  const handleSignIn = async (saveImmediatelyAfter = false) => {
+    if (saveImmediatelyAfter) {
+      pendingSaveAfterSignInRef.current = true;
+    }
     setIsSigningIn(true);
     setCloudError(null);
     try {
       await signInWithGoogle();
     } catch (err: unknown) {
+      pendingSaveAfterSignInRef.current = false;
       const msg = err instanceof Error ? err.message : '';
       if (!msg.includes('popup-closed-by-user')) {
         setCloudError(t.documents.cloudErrorFallback);
@@ -352,6 +534,10 @@ function ClearBasisApp() {
   };
 
   const handleSignOut = async () => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     setCloudError(null);
     try {
       await signOutUser();
@@ -360,9 +546,23 @@ function ClearBasisApp() {
     }
   };
 
+  const handleSaveNow = async () => {
+    if (!user) {
+      await handleSignIn(true);
+      return;
+    }
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    hasUserEditedRef.current = true;
+    await persistCurrentWorkspace();
+  };
+
   const handleSaveWorkspace = async (title: string): Promise<boolean> => {
     if (!user) return false;
     setCloudError(null);
+    setSaveState('saving');
     try {
       const saved = await saveWorkspaceSnapshot({
         uid: user.uid,
@@ -374,27 +574,46 @@ function ClearBasisApp() {
         targetSalePrice: metrics.targetSalePrice,
       });
       setSavedWorkspaces((prev) => [saved, ...prev]);
+      setActiveWorkspaceId(saved.id);
+      setActiveWorkspaceTitle(saved.title);
+      lastSavedSignatureRef.current = currentStateSignature;
+      setSaveState('saved');
       return true;
     } catch {
       setCloudError(t.documents.cloudErrorFallback);
+      setSaveState('dirty');
       return false;
     }
   };
 
   const handleLoadWorkspace = (workspace: WorkspaceSnapshotRecord) => {
-    setActivePresetId(null);
-    setCustomSimulatedPrice(null);
-    setInputs({
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const restoredInputs: CalculatorInputs = {
       ...DEFAULT_INPUTS,
       ...workspace.inputs,
       improvements: Array.isArray(workspace.inputs?.improvements)
         ? workspace.inputs.improvements
         : [],
-    });
-    setPropertyProfile({
+    };
+    const restoredProfile: PropertyProfile = {
       ...DEFAULT_PROPERTY_PROFILE,
       ...workspace.propertyProfile,
+    };
+    setActivePresetId(null);
+    setCustomSimulatedPrice(null);
+    setInputs(restoredInputs);
+    setPropertyProfile(restoredProfile);
+    setActiveWorkspaceId(workspace.id);
+    setActiveWorkspaceTitle(workspace.title);
+    lastSavedSignatureRef.current = JSON.stringify({
+      inputs: restoredInputs,
+      propertyProfile: restoredProfile,
     });
+    hasUserEditedRef.current = false;
+    setSaveState('saved');
     handleSelectView('calculator');
   };
 
@@ -404,6 +623,11 @@ function ClearBasisApp() {
     try {
       await deleteWorkspaceSnapshot(user.uid, workspaceId);
       setSavedWorkspaces((prev) => prev.filter((w) => w.id !== workspaceId));
+      if (activeWorkspaceId === workspaceId) {
+        setActiveWorkspaceId(null);
+        setActiveWorkspaceTitle('');
+        setSaveState('idle');
+      }
     } catch {
       setCloudError(t.documents.cloudErrorFallback);
     }
@@ -546,6 +770,7 @@ function ClearBasisApp() {
     }
 
     if (Object.keys(inputPatch).length > 0 || improvements.length > 0) {
+      hasUserEditedRef.current = true;
       setActivePresetId(null);
       setCustomSimulatedPrice(null);
       setInputs((prev) => {
@@ -571,7 +796,101 @@ function ClearBasisApp() {
     }
 
     if (Object.keys(profilePatch).length > 0) {
+      hasUserEditedRef.current = true;
       setPropertyProfile((prev) => ({ ...prev, ...profilePatch }));
+    }
+  };
+
+  const handleApplyYnabData = (params: {
+    fields: YnabMappedFieldPreview[];
+    improvements: YnabMappedImprovementPreview[];
+    replaceExistingImprovements: boolean;
+  }) => {
+    const inputPatch: Partial<CalculatorInputs> = {};
+    let touchedCarrying = false;
+
+    for (const item of params.fields) {
+      const val = Number(item.value);
+      if (!Number.isFinite(val) || val < 0) continue;
+
+      switch (item.fieldKey) {
+        case 'annualPropertyTax':
+          inputPatch.propertyTaxMode = 'dollar';
+          inputPatch.propertyTaxValue = Math.round(val);
+          touchedCarrying = true;
+          break;
+        case 'annualInsurance':
+          inputPatch.annualInsurance = Math.round(val);
+          touchedCarrying = true;
+          break;
+        case 'monthlyCondoFees':
+          inputPatch.monthlyCondoFees = Math.round(val);
+          touchedCarrying = true;
+          break;
+        case 'monthlyMaintenance':
+          inputPatch.maintenanceMode = 'dollar';
+          inputPatch.maintenanceValue = Math.round(val);
+          touchedCarrying = true;
+          break;
+        case 'monthlyOtherCarrying':
+          inputPatch.monthlyOtherCarrying = Math.round(val);
+          touchedCarrying = true;
+          break;
+        case 'monthsOwned':
+          inputPatch.monthsOwned = Math.max(0, Math.min(600, Math.round(val)));
+          break;
+        case 'extraMonthlyPrincipal':
+          inputPatch.extraMonthlyPrincipal = Math.round(val);
+          break;
+        case 'lumpSumPrincipal':
+          inputPatch.lumpSumPrincipal = Math.round(val);
+          break;
+        case 'buyerClosingDollar':
+          inputPatch.buyerClosingMode = 'dollar';
+          inputPatch.buyerClosingValue = Math.round(val);
+          break;
+        case 'fixedSellingCosts':
+          inputPatch.fixedSellingCosts = Math.round(val);
+          break;
+        case 'remainingBalance':
+          inputPatch.useCustomBalanceOverride = true;
+          inputPatch.customRemainingBalance = Math.round(val);
+          break;
+        case 'interestRate':
+          inputPatch.interestRate = Math.min(30, Math.max(0, val));
+          break;
+      }
+    }
+
+    if (touchedCarrying) {
+      inputPatch.includeCarryingCosts = true;
+    }
+
+    if (Object.keys(inputPatch).length > 0 || params.improvements.length > 0) {
+      hasUserEditedRef.current = true;
+      setActivePresetId(null);
+      setCustomSimulatedPrice(null);
+      setInputs((prev) => {
+        const mappedImps = params.improvements.map((imp, idx) => ({
+          id: `ynab_imp_${Date.now().toString(36)}_${idx}`,
+          name: imp.name.slice(0, 120),
+          category: imp.category,
+          cost: Math.max(0, Math.round(imp.cost)),
+        }));
+        const nextImprovements =
+          params.improvements.length > 0
+            ? (params.replaceExistingImprovements
+                ? mappedImps
+                : [...prev.improvements, ...mappedImps]
+              ).slice(0, 40)
+            : prev.improvements;
+
+        return {
+          ...prev,
+          ...inputPatch,
+          improvements: nextImprovements,
+        };
+      });
     }
   };
 
@@ -596,8 +915,18 @@ function ClearBasisApp() {
 
       <Header
         activeView={activeView}
+        user={user}
+        authReady={authReady}
+        isSigningIn={isSigningIn}
+        saveState={saveState}
+        activeWorkspaceId={activeWorkspaceId}
+        savedWorkspaces={savedWorkspaces}
         onSelectView={handleSelectView}
         onExportCsv={handleExportCsv}
+        onSignIn={() => handleSignIn(false)}
+        onSignOut={handleSignOut}
+        onSaveNow={handleSaveNow}
+        onLoadWorkspace={handleLoadWorkspace}
       />
 
       <main className="flex-1 w-full max-w-[1380px] mx-auto px-4 sm:px-6 py-8">
@@ -622,7 +951,7 @@ function ClearBasisApp() {
                     <button
                       key={preset.id}
                       type="button"
-                      onClick={() => handleSelectPreset(preset.id)}
+                      onClick={() => handleRequestSelectPreset(preset.id)}
                       title={preset.summary[locale]}
                       className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                         activePresetId === preset.id
@@ -646,7 +975,16 @@ function ClearBasisApp() {
 
                 <button
                   type="button"
-                  onClick={handleReset}
+                  onClick={() => handleSelectView('ynab')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
+                  {t.nav.ynab}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleRequestReset}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:border-slate-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -761,7 +1099,7 @@ function ClearBasisApp() {
             savedWorkspaces={savedWorkspaces}
             savedDocuments={savedDocuments}
             isLoadingCloud={isLoadingCloud}
-            onSignIn={handleSignIn}
+            onSignIn={() => handleSignIn(false)}
             onSignOut={handleSignOut}
             onSaveWorkspace={handleSaveWorkspace}
             onLoadWorkspace={handleLoadWorkspace}
@@ -770,6 +1108,17 @@ function ClearBasisApp() {
             onMarkDocumentApplied={handleMarkDocumentApplied}
             onDeleteDocumentRecord={handleDeleteDocumentRecord}
             onApplyExtractedData={handleApplyExtractedData}
+            onNavigateView={handleSelectView}
+          />
+        )}
+
+        {activeView === 'ynab' && (
+          <YnabConnectorView
+            inputs={inputs}
+            metrics={metrics}
+            ynabSessionToken={ynabSessionToken}
+            onSetYnabSessionToken={setYnabSessionToken}
+            onApplyYnabData={handleApplyYnabData}
             onNavigateView={handleSelectView}
           />
         )}
@@ -858,6 +1207,34 @@ function ClearBasisApp() {
           </div>
         </div>
       </footer>
+
+      <ConfirmReplaceModal
+        open={pendingReplaceAction !== null}
+        title={
+          pendingReplaceAction?.type === 'reset'
+            ? t.app.confirmResetTitle
+            : t.app.confirmPresetTitle
+        }
+        description={
+          pendingReplaceAction?.type === 'preset'
+            ? interpolate(t.app.confirmPresetBody, {
+                preset:
+                  PRESET_SCENARIOS.find((p) => p.id === pendingReplaceAction.presetId)?.label[
+                    locale
+                  ] ?? '',
+              })
+            : t.app.confirmResetBody
+        }
+        warningDetail={t.app.confirmPresetWarning}
+        cancelLabel={t.app.confirmCancel}
+        confirmLabel={
+          pendingReplaceAction?.type === 'reset'
+            ? t.app.confirmResetBtn
+            : t.app.confirmReplaceBtn
+        }
+        onCancel={() => setPendingReplaceAction(null)}
+        onConfirm={handleConfirmReplaceAction}
+      />
     </div>
   );
 

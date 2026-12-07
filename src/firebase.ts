@@ -130,12 +130,14 @@ function timestampToIso(value: unknown): string {
   return new Date().toISOString();
 }
 
-function clampNum(val: number, min: number, max: number): number {
-  if (!Number.isFinite(val)) return min;
-  return Math.min(max, Math.max(min, val));
+function clampNum(val: unknown, min: number, max: number): number {
+  const num = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(num)) return min;
+  return Math.min(max, Math.max(min, num));
 }
 
 function sanitizeInputsForFirestore(inputs: CalculatorInputs): CalculatorInputs {
+  const safeImprovements = Array.isArray(inputs.improvements) ? inputs.improvements : [];
   return {
     purchasePrice: clampNum(inputs.purchasePrice, 0, 100000000),
     downPaymentMode: inputs.downPaymentMode === 'dollar' ? 'dollar' : 'percent',
@@ -150,11 +152,11 @@ function sanitizeInputsForFirestore(inputs: CalculatorInputs): CalculatorInputs 
     lumpSumPrincipal: clampNum(inputs.lumpSumPrincipal, 0, 100000000),
     useCustomBalanceOverride: Boolean(inputs.useCustomBalanceOverride),
     customRemainingBalance: clampNum(inputs.customRemainingBalance, 0, 100000000),
-    improvements: inputs.improvements.slice(0, 40).map((imp) => ({
+    improvements: safeImprovements.slice(0, 40).map((imp) => ({
       id: String(imp.id || generateSafeDocId('imp')).slice(0, 64),
       name: String(imp.name || '').slice(0, 120),
-      category: imp.category,
-      cost: clampNum(Number(imp.cost) || 0, 0, 50000000),
+      category: imp.category || 'other',
+      cost: clampNum(imp.cost, 0, 50000000),
     })),
     includeCarryingCosts: Boolean(inputs.includeCarryingCosts),
     propertyTaxMode: inputs.propertyTaxMode === 'dollar' ? 'dollar' : 'percent',
@@ -302,6 +304,62 @@ export async function saveWorkspaceSnapshot(params: {
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateWorkspaceSnapshot(params: {
+  uid: string;
+  workspaceId: string;
+  title: string;
+  locale: Locale;
+  inputs: CalculatorInputs;
+  propertyProfile: PropertyProfile;
+  fullBreakEvenPrice: number;
+  targetSalePrice: number;
+}): Promise<WorkspaceSnapshotRecord> {
+  const {
+    uid,
+    workspaceId,
+    locale,
+    inputs,
+    propertyProfile,
+    fullBreakEvenPrice,
+    targetSalePrice,
+  } = params;
+  const path = `users/${uid}/workspaces/${workspaceId}`;
+  const cleanTitle = params.title.trim().slice(0, 120) || 'Saved Property';
+  const cleanInputs = sanitizeInputsForFirestore(inputs);
+  const cleanProfile = sanitizeProfileForFirestore(propertyProfile);
+  const cleanFull = clampNum(Math.round(fullBreakEvenPrice), 0, 200000000);
+  const cleanTarget = clampNum(Math.round(targetSalePrice), 0, 500000000);
+
+  try {
+    await updateDoc(doc(db, 'users', uid, 'workspaces', workspaceId), {
+      title: cleanTitle,
+      address: cleanProfile.address,
+      locale,
+      inputs: cleanInputs,
+      propertyProfile: cleanProfile,
+      fullBreakEvenPrice: cleanFull,
+      targetSalePrice: cleanTarget,
+      updatedAt: serverTimestamp(),
+    });
+    const nowIso = new Date().toISOString();
+    return {
+      id: workspaceId,
+      ownerId: uid,
+      title: cleanTitle,
+      address: cleanProfile.address,
+      locale,
+      inputs: cleanInputs,
+      propertyProfile: cleanProfile,
+      fullBreakEvenPrice: cleanFull,
+      targetSalePrice: cleanTarget,
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
