@@ -11,7 +11,7 @@ import {
   PropertyType,
 } from '../types/calculator';
 import {
-  evaluateSalePrice,
+  evaluateSaleAtPrice,
   formatCurrency,
   formatPercent,
 } from '../utils/calculations';
@@ -78,20 +78,7 @@ export function MarketCompsView({
   // Outcome if sold at the realistic market estimate
   const realisticOutcome =
     effectiveRealisticPrice !== null
-      ? evaluateSalePrice(effectiveRealisticPrice, {
-          purchasePrice: metrics.purchasePrice,
-          monthsOwned: inputs.monthsOwned,
-          listingAgentPercent: inputs.listingAgentPercent,
-          buyerAgentPercent: inputs.buyerAgentPercent,
-          sellerClosingPercent: inputs.sellerClosingPercent,
-          fixedSellingCosts: inputs.fixedSellingCosts,
-          remainingBalance: metrics.remainingBalance,
-          adjustedCostBase: metrics.adjustedCostBase,
-          isPrincipalResidenceExempt: metrics.isPrincipalResidenceExempt,
-          marginalTaxRate: inputs.marginalTaxRate,
-          totalCashOutOfPocket: metrics.totalCashInvestedFull,
-          rentOffsetCredit: metrics.rentOffsetCredit,
-        })
+      ? evaluateSaleAtPrice(effectiveRealisticPrice, inputs, metrics)
       : null;
 
   const priceGapDollar =

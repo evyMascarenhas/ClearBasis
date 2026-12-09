@@ -45,6 +45,9 @@ import {
   YnabMappedImprovementPreview,
 } from './types/calculator';
 import {
+  adaptDocumentExtraction,
+  adaptYnabPreview,
+  applyInputsIngestionPatch,
   calculateBreakEvenMetrics,
   DEFAULT_INPUTS,
   formatCurrency,
@@ -52,6 +55,7 @@ import {
   generateAmortizationCsv,
   generateCsvReport,
   PRESET_SCENARIOS,
+  type WorkspaceIngestionPatch,
 } from './utils/calculations';
 
 const GOOGLE_MAPS_API_KEY =
@@ -148,9 +152,19 @@ function ClearBasisApp() {
 
   const hasUserEditedRef = useRef(false);
   const lastSavedSignatureRef = useRef<string>('');
+  const latestSignatureRef = useRef<string>('');
   const pendingSaveAfterSignInRef = useRef(false);
+  const pendingResaveRef = useRef(false);
   const autoSaveTimerRef = useRef<number | null>(null);
   const isSavingRef = useRef(false);
+  const [resaveTick, setResaveTick] = useState(0);
+
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const cloudErrorFallbackRef = useRef(t.documents.cloudErrorFallback);
+  cloudErrorFallbackRef.current = t.documents.cloudErrorFallback;
+  const savedWorkspacesRef = useRef(savedWorkspaces);
+  savedWorkspacesRef.current = savedWorkspaces;
 
   const metrics = useMemo(() => calculateBreakEvenMetrics(inputs), [inputs]);
   const fmt = (val: number, sign = false) => formatCurrency(val, sign, locale);
@@ -160,6 +174,7 @@ function ClearBasisApp() {
     () => JSON.stringify({ inputs, propertyProfile }),
     [inputs, propertyProfile]
   );
+  latestSignatureRef.current = currentStateSignature;
 
   // Firebase auth subscription
   useEffect(() => {
@@ -170,10 +185,12 @@ function ClearBasisApp() {
     return unsubscribe;
   }, []);
 
-  // Load user's saved workspaces & parsed document summaries when authenticated
+  // Load user's saved workspaces & parsed document summaries strictly on auth change
+  // (decoupled from `locale` so switching EN <-> FR never re-fetches or overwrites the active workspace)
+  const userUid = user?.uid ?? null;
   useEffect(() => {
     if (!authReady) return;
-    if (!user) {
+    if (!userUid) {
       setSavedWorkspaces([]);
       setSavedDocuments([]);
       setActiveWorkspaceId(null);
@@ -189,10 +206,10 @@ function ClearBasisApp() {
 
     (async () => {
       try {
-        await ensureUserAccount(user.uid, locale);
+        await ensureUserAccount(userUid, localeRef.current);
         const [workspaces, documents] = await Promise.all([
-          listSavedWorkspaces(user.uid),
-          listParsedDocuments(user.uid),
+          listSavedWorkspaces(userUid),
+          listParsedDocuments(userUid),
         ]);
         if (cancelled) return;
         setSavedWorkspaces(workspaces);
@@ -232,7 +249,7 @@ function ClearBasisApp() {
       } catch (err: unknown) {
         console.error('Failed to load cloud vault:', err);
         if (!cancelled) {
-          setCloudError(t.documents.cloudErrorFallback);
+          setCloudError(cloudErrorFallbackRef.current);
         }
       } finally {
         if (!cancelled) setIsLoadingCloud(false);
@@ -242,11 +259,26 @@ function ClearBasisApp() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user, locale, t.documents.cloudErrorFallback]);
+  }, [authReady, userUid]);
+
+  // Keep user's preferred locale synced to Firestore without reloading the cloud vault
+  useEffect(() => {
+    if (!authReady || !userUid || isLoadingCloud) return;
+    void ensureUserAccount(userUid, locale).catch((err) => {
+      console.error('Failed to sync locale preference:', err);
+    });
+  }, [authReady, userUid, isLoadingCloud, locale]);
 
   const persistCurrentWorkspace = useCallback(async () => {
-    if (!user || isSavingRef.current) return;
+    if (!user) return;
+    if (isSavingRef.current) {
+      // An edit arrived while a Firestore write is in-flight; queue a follow-up save
+      pendingResaveRef.current = true;
+      return;
+    }
+
     isSavingRef.current = true;
+    pendingResaveRef.current = false;
     setSaveState('saving');
     setCloudError(null);
 
@@ -256,8 +288,12 @@ function ClearBasisApp() {
       propertyProfile.address.trim().slice(0, 100) ||
       `${formatCurrency(inputs.purchasePrice, false, locale)} (${inputs.monthsOwned} ${t.form.moShort})`;
 
+    let saveSucceeded = false;
     try {
       if (activeWorkspaceId) {
+        const existingCreatedAtIso = savedWorkspacesRef.current.find(
+          (w) => w.id === activeWorkspaceId
+        )?.createdAtIso;
         const updated = await updateWorkspaceSnapshot({
           uid: user.uid,
           workspaceId: activeWorkspaceId,
@@ -267,6 +303,7 @@ function ClearBasisApp() {
           propertyProfile,
           fullBreakEvenPrice: metrics.fullBreakEvenPrice,
           targetSalePrice: metrics.targetSalePrice,
+          existingCreatedAtIso,
         });
         setSavedWorkspaces((prev) => [
           updated,
@@ -288,13 +325,27 @@ function ClearBasisApp() {
         setSavedWorkspaces((prev) => [created, ...prev]);
       }
 
+      saveSucceeded = true;
       lastSavedSignatureRef.current = signatureAtSave;
-      setSaveState('saved');
+      if (latestSignatureRef.current === signatureAtSave) {
+        setSaveState('saved');
+      } else {
+        // Newer edits occurred while this save was in-flight; trigger a fresh follow-up save
+        setSaveState('dirty');
+        pendingResaveRef.current = true;
+      }
     } catch {
       setCloudError(t.documents.cloudErrorFallback);
       setSaveState('dirty');
     } finally {
       isSavingRef.current = false;
+      const shouldResave =
+        pendingResaveRef.current ||
+        (saveSucceeded && latestSignatureRef.current !== lastSavedSignatureRef.current);
+      if (shouldResave) {
+        pendingResaveRef.current = false;
+        setResaveTick((tick) => tick + 1);
+      }
     }
   }, [
     user,
@@ -342,7 +393,7 @@ function ClearBasisApp() {
         autoSaveTimerRef.current = null;
       }
     };
-  }, [authReady, user, isLoadingCloud, currentStateSignature, persistCurrentWorkspace]);
+  }, [authReady, user, isLoadingCloud, currentStateSignature, resaveTick, persistCurrentWorkspace]);
 
   // Sync preset default improvement labels when user switches EN <-> FR while on an unmodified preset
   useEffect(() => {
@@ -701,104 +752,30 @@ function ClearBasisApp() {
     }
   };
 
+  const applyIngestionPatch = (patch: WorkspaceIngestionPatch) => {
+    const hasInputChanges =
+      Object.keys(patch.inputs).length > 0 ||
+      Boolean(patch.improvements && patch.improvements.items.length > 0);
+    const hasProfileChanges = Object.keys(patch.propertyProfile).length > 0;
+
+    if (hasInputChanges) {
+      hasUserEditedRef.current = true;
+      setActivePresetId(null);
+      setCustomSimulatedPrice(null);
+      setInputs((prev) => applyInputsIngestionPatch(prev, patch));
+    }
+
+    if (hasProfileChanges) {
+      hasUserEditedRef.current = true;
+      setPropertyProfile((prev) => ({ ...prev, ...patch.propertyProfile }));
+    }
+  };
+
   const handleApplyExtractedData = (
     fields: ExtractedFieldItem[],
     improvements: ExtractedImprovementItem[]
   ) => {
-    const inputPatch: Partial<CalculatorInputs> = {};
-    const profilePatch: Partial<PropertyProfile> = {};
-
-    for (const field of fields) {
-      if (field.fieldKey === 'propertyAddress') {
-        if (typeof field.value === 'string' && field.value.trim()) {
-          profilePatch.address = field.value.trim();
-        }
-        continue;
-      }
-
-      const num = Number(field.value);
-      if (!Number.isFinite(num) || num < 0) continue;
-
-      switch (field.fieldKey) {
-        case 'purchasePrice':
-          inputPatch.purchasePrice = num;
-          break;
-        case 'downPaymentDollar':
-          inputPatch.downPaymentMode = 'dollar';
-          inputPatch.downPaymentValue = num;
-          break;
-        case 'buyerClosingDollar':
-          inputPatch.buyerClosingMode = 'dollar';
-          inputPatch.buyerClosingValue = num;
-          break;
-        case 'interestRate':
-          inputPatch.interestRate = num;
-          break;
-        case 'loanTermYears':
-          inputPatch.loanTermYears = Math.max(1, Math.round(num));
-          break;
-        case 'monthsOwned':
-          inputPatch.monthsOwned = Math.round(num);
-          break;
-        case 'remainingBalance':
-          inputPatch.useCustomBalanceOverride = true;
-          inputPatch.customRemainingBalance = num;
-          break;
-        case 'annualPropertyTax':
-          inputPatch.propertyTaxMode = 'dollar';
-          inputPatch.propertyTaxValue = num;
-          break;
-        case 'annualInsurance':
-          inputPatch.annualInsurance = num;
-          break;
-        case 'monthlyCondoFees':
-          inputPatch.monthlyCondoFees = num;
-          break;
-        case 'fixedSellingCosts':
-          inputPatch.fixedSellingCosts = num;
-          break;
-        case 'bedrooms':
-          profilePatch.bedrooms = num;
-          break;
-        case 'bathrooms':
-          profilePatch.bathrooms = num;
-          break;
-        case 'sqft':
-          profilePatch.sqft = Math.round(num);
-          break;
-      }
-    }
-
-    if (Object.keys(inputPatch).length > 0 || improvements.length > 0) {
-      hasUserEditedRef.current = true;
-      setActivePresetId(null);
-      setCustomSimulatedPrice(null);
-      setInputs((prev) => {
-        const appendedImprovements =
-          improvements.length > 0
-            ? [
-                ...prev.improvements,
-                ...improvements.map((imp, idx) => ({
-                  id: `doc_imp_${Date.now().toString(36)}_${idx}`,
-                  name: imp.name,
-                  category: imp.category,
-                  cost: imp.cost,
-                })),
-              ].slice(0, 40)
-            : prev.improvements;
-
-        return {
-          ...prev,
-          ...inputPatch,
-          improvements: appendedImprovements,
-        };
-      });
-    }
-
-    if (Object.keys(profilePatch).length > 0) {
-      hasUserEditedRef.current = true;
-      setPropertyProfile((prev) => ({ ...prev, ...profilePatch }));
-    }
+    applyIngestionPatch(adaptDocumentExtraction(fields, improvements));
   };
 
   const handleApplyYnabData = (params: {
@@ -806,92 +783,7 @@ function ClearBasisApp() {
     improvements: YnabMappedImprovementPreview[];
     replaceExistingImprovements: boolean;
   }) => {
-    const inputPatch: Partial<CalculatorInputs> = {};
-    let touchedCarrying = false;
-
-    for (const item of params.fields) {
-      const val = Number(item.value);
-      if (!Number.isFinite(val) || val < 0) continue;
-
-      switch (item.fieldKey) {
-        case 'annualPropertyTax':
-          inputPatch.propertyTaxMode = 'dollar';
-          inputPatch.propertyTaxValue = Math.round(val);
-          touchedCarrying = true;
-          break;
-        case 'annualInsurance':
-          inputPatch.annualInsurance = Math.round(val);
-          touchedCarrying = true;
-          break;
-        case 'monthlyCondoFees':
-          inputPatch.monthlyCondoFees = Math.round(val);
-          touchedCarrying = true;
-          break;
-        case 'monthlyMaintenance':
-          inputPatch.maintenanceMode = 'dollar';
-          inputPatch.maintenanceValue = Math.round(val);
-          touchedCarrying = true;
-          break;
-        case 'monthlyOtherCarrying':
-          inputPatch.monthlyOtherCarrying = Math.round(val);
-          touchedCarrying = true;
-          break;
-        case 'monthsOwned':
-          inputPatch.monthsOwned = Math.max(0, Math.min(600, Math.round(val)));
-          break;
-        case 'extraMonthlyPrincipal':
-          inputPatch.extraMonthlyPrincipal = Math.round(val);
-          break;
-        case 'lumpSumPrincipal':
-          inputPatch.lumpSumPrincipal = Math.round(val);
-          break;
-        case 'buyerClosingDollar':
-          inputPatch.buyerClosingMode = 'dollar';
-          inputPatch.buyerClosingValue = Math.round(val);
-          break;
-        case 'fixedSellingCosts':
-          inputPatch.fixedSellingCosts = Math.round(val);
-          break;
-        case 'remainingBalance':
-          inputPatch.useCustomBalanceOverride = true;
-          inputPatch.customRemainingBalance = Math.round(val);
-          break;
-        case 'interestRate':
-          inputPatch.interestRate = Math.min(30, Math.max(0, val));
-          break;
-      }
-    }
-
-    if (touchedCarrying) {
-      inputPatch.includeCarryingCosts = true;
-    }
-
-    if (Object.keys(inputPatch).length > 0 || params.improvements.length > 0) {
-      hasUserEditedRef.current = true;
-      setActivePresetId(null);
-      setCustomSimulatedPrice(null);
-      setInputs((prev) => {
-        const mappedImps = params.improvements.map((imp, idx) => ({
-          id: `ynab_imp_${Date.now().toString(36)}_${idx}`,
-          name: imp.name.slice(0, 120),
-          category: imp.category,
-          cost: Math.max(0, Math.round(imp.cost)),
-        }));
-        const nextImprovements =
-          params.improvements.length > 0
-            ? (params.replaceExistingImprovements
-                ? mappedImps
-                : [...prev.improvements, ...mappedImps]
-              ).slice(0, 40)
-            : prev.improvements;
-
-        return {
-          ...prev,
-          ...inputPatch,
-          improvements: nextImprovements,
-        };
-      });
-    }
+    applyIngestionPatch(adaptYnabPreview(params));
   };
 
   const appContent = (

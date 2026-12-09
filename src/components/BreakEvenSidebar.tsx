@@ -10,7 +10,7 @@ import {
   PropertyProfile,
 } from '../types/calculator';
 import {
-  evaluateSalePrice,
+  evaluateSaleAtPrice,
   formatCurrency,
   formatMonthsAsDuration,
   formatPercent,
@@ -73,20 +73,7 @@ export function BreakEvenSidebar({
     onQuickSearchMarket();
   };
 
-  const simResult = evaluateSalePrice(simulatedPrice, {
-    purchasePrice: metrics.purchasePrice,
-    monthsOwned: inputs.monthsOwned,
-    listingAgentPercent: inputs.listingAgentPercent,
-    buyerAgentPercent: inputs.buyerAgentPercent,
-    sellerClosingPercent: inputs.sellerClosingPercent,
-    fixedSellingCosts: inputs.fixedSellingCosts,
-    remainingBalance: metrics.remainingBalance,
-    adjustedCostBase: metrics.adjustedCostBase,
-    isPrincipalResidenceExempt: metrics.isPrincipalResidenceExempt,
-    marginalTaxRate: inputs.marginalTaxRate,
-    totalCashOutOfPocket: metrics.totalCashInvestedFull,
-    rentOffsetCredit: metrics.rentOffsetCredit,
-  });
+  const simResult = evaluateSaleAtPrice(simulatedPrice, inputs, metrics);
 
   // Composition bar segments at active headline sale price
   const rawSegments = [

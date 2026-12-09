@@ -308,6 +308,7 @@ export async function updateWorkspaceSnapshot(params: {
   propertyProfile: PropertyProfile;
   fullBreakEvenPrice: number;
   targetSalePrice: number;
+  existingCreatedAtIso?: string;
 }): Promise<WorkspaceSnapshotRecord> {
   const {
     uid,
@@ -317,6 +318,7 @@ export async function updateWorkspaceSnapshot(params: {
     propertyProfile,
     fullBreakEvenPrice,
     targetSalePrice,
+    existingCreatedAtIso,
   } = params;
   const path = `users/${uid}/workspaces/${workspaceId}`;
   const cleanTitle = params.title.trim().slice(0, 120) || 'Saved Property';
@@ -347,7 +349,7 @@ export async function updateWorkspaceSnapshot(params: {
       propertyProfile: cleanProfile,
       fullBreakEvenPrice: cleanFull,
       targetSalePrice: cleanTarget,
-      createdAtIso: nowIso,
+      createdAtIso: existingCreatedAtIso || nowIso,
       updatedAtIso: nowIso,
     };
   } catch (error) {

@@ -1,5 +1,9 @@
 import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
+import {
+  ALLOWED_IMPROVEMENT_CATEGORIES,
+  classifyImprovementCategory,
+} from '../shared/domain/improvementClassifier';
 import { createRateLimiter, getCanonicalAppOrigin } from './middleware/security';
 
 const YNAB_OAUTH_AUTHORIZE_URL = 'https://app.ynab.com/oauth/authorize';
@@ -25,16 +29,6 @@ const ALLOWED_TARGETS = new Set([
   'buyerClosingDollar',
   'fixedSellingCosts',
   'improvement',
-]);
-
-const ALLOWED_IMPROVEMENT_CATEGORIES = new Set([
-  'kitchen_bath',
-  'roof_exterior',
-  'systems_mechanical',
-  'flooring_interior',
-  'addition_structural',
-  'landscaping_outdoor',
-  'other',
 ]);
 
 interface YnabSessionPayload {
@@ -453,29 +447,6 @@ function sendOAuthPopupResponse(
 </html>`;
 
   res.status(statusCode).type('html').send(html);
-}
-
-function guessImprovementCategory(name: string): string {
-  const lower = name.toLowerCase();
-  if (/kitchen|bath|cuisine|salle de bain|vanity|counter|cabinet|comptoir/.test(lower)) {
-    return 'kitchen_bath';
-  }
-  if (/roof|siding|window|door|toit|fen[êe]tre|porte|ext[ée]rieur|gutter|goutti[èe]re/.test(lower)) {
-    return 'roof_exterior';
-  }
-  if (/hvac|furnace|heat|pump|plumb|electr|thermopompe|chauffage|plomberie|panneau|chauffe-eau/.test(lower)) {
-    return 'systems_mechanical';
-  }
-  if (/floor|paint|carpet|plancher|peinture|tile|c[ée]ramique|interior|int[ée]rieur/.test(lower)) {
-    return 'flooring_interior';
-  }
-  if (/basement|addition|structur|sous-sol|agrandissement|garage|foundation|fondation/.test(lower)) {
-    return 'addition_structural';
-  }
-  if (/deck|patio|fence|landscap|yard|pool|cl[ôo]ture|terrasse|paysage|piscine|paving|asphalte/.test(lower)) {
-    return 'landscaping_outdoor';
-  }
-  return 'other';
 }
 
 function extractLatestDebtRate(rates?: Record<string, number> | null): number | null {
@@ -1211,7 +1182,7 @@ export function registerYnabRoutes(app: Express, port: number): void {
           const impCategory =
             mapping.improvementCategory !== 'other'
               ? mapping.improvementCategory
-              : guessImprovementCategory(catName);
+              : classifyImprovementCategory(catName);
 
           const existing = improvementByCat.get(params.categoryId);
           if (existing) {

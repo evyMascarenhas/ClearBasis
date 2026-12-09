@@ -11,6 +11,7 @@ import {
   securityHeadersMiddleware,
 } from './server/middleware/security';
 import { registerYnabRoutes } from './server/ynabRoutes';
+import { ALLOWED_IMPROVEMENT_CATEGORIES } from './shared/domain/improvementClassifier';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -539,16 +540,6 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
     'bedrooms',
     'bathrooms',
     'sqft',
-  ]);
-
-  const ALLOWED_IMPROVEMENT_CATEGORIES = new Set([
-    'kitchen_bath',
-    'roof_exterior',
-    'systems_mechanical',
-    'flooring_interior',
-    'addition_structural',
-    'landscaping_outdoor',
-    'other',
   ]);
 
   function sanitizeFilename(raw: string): string {

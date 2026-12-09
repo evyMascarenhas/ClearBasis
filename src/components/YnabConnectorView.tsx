@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -31,6 +31,10 @@ import {
   YnabSyncPreviewResult,
   YnabTargetKey,
 } from '../types/calculator';
+import {
+  classifyImprovementCategory,
+  IMPROVEMENT_CATEGORIES,
+} from '../../shared/domain/improvementClassifier';
 import { formatCurrency, formatPercent } from '../utils/calculations';
 
 const MAPPINGS_STORAGE_KEY = 'clearbasis_ynab_mappings_v1';
@@ -60,15 +64,7 @@ const TARGET_OPTIONS: YnabTargetKey[] = [
   'improvement',
 ];
 
-const IMPROVEMENT_CATEGORY_OPTIONS: ImprovementCategory[] = [
-  'kitchen_bath',
-  'roof_exterior',
-  'systems_mechanical',
-  'flooring_interior',
-  'addition_structural',
-  'landscaping_outdoor',
-  'other',
-];
+const IMPROVEMENT_CATEGORY_OPTIONS: readonly ImprovementCategory[] = IMPROVEMENT_CATEGORIES;
 
 function computePresetDates(preset: Exclude<DatePreset, 'custom'>): { since: string; until: string } {
   const now = new Date();
@@ -138,14 +134,7 @@ function suggestCategoryMapping(
     return { target: 'fixedSellingCosts' };
   }
   if (/renovat|r[ée]novat|remodel|home\s*improv|am[ée]lioration|travaux|kitchen|cuisine|roof|toiture|deck|terrasse|basement|sous-sol/.test(text)) {
-    let improvementCategory: ImprovementCategory = 'other';
-    if (/kitchen|bath|cuisine|salle de bain/.test(text)) improvementCategory = 'kitchen_bath';
-    else if (/roof|toit|window|fen[êe]tre|siding/.test(text)) improvementCategory = 'roof_exterior';
-    else if (/hvac|heat|plumb|electr|thermopompe/.test(text)) improvementCategory = 'systems_mechanical';
-    else if (/floor|paint|plancher|peinture/.test(text)) improvementCategory = 'flooring_interior';
-    else if (/basement|sous-sol|addition|garage/.test(text)) improvementCategory = 'addition_structural';
-    else if (/deck|patio|fence|landscap|terrasse|cl[ôo]ture/.test(text)) improvementCategory = 'landscaping_outdoor';
-    return { target: 'improvement', improvementCategory };
+    return { target: 'improvement', improvementCategory: classifyImprovementCategory(text) };
   }
   if (/home\s*maint|house\s*maint|repairs|entretien|r[ée]paration/.test(text)) {
     return { target: 'monthlyMaintenance' };
@@ -224,16 +213,22 @@ export function YnabConnectorView({
   const [replaceExistingImprovements, setReplaceExistingImprovements] = useState(false);
   const [appliedBanner, setAppliedBanner] = useState<{ fields: number; upgrades: number } | null>(null);
 
-  // Check OAuth configuration & session validity on mount or token change
+  const isYnabConnected = Boolean(ynabSessionToken);
+  const ynabTokenRef = useRef(ynabSessionToken);
+  ynabTokenRef.current = ynabSessionToken;
+
+  // Check OAuth configuration & session validity on mount or connect/disconnect transition
+  // (decoupled from raw token string so silent X-Ynab-Session-Token refreshes do not flash loading)
   useEffect(() => {
     let cancelled = false;
     setStatusLoading(true);
 
     (async () => {
       try {
+        const currentToken = ynabTokenRef.current;
         const headers: Record<string, string> = {};
-        if (ynabSessionToken) {
-          headers.Authorization = `Bearer ${ynabSessionToken}`;
+        if (currentToken) {
+          headers.Authorization = `Bearer ${currentToken}`;
         }
         const resp = await fetch('/api/ynab/status', { headers });
         const data = (await resp.json().catch(() => ({}))) as {
@@ -244,7 +239,7 @@ export function YnabConnectorView({
         if (cancelled) return;
         setOauthConfigured(Boolean(data.configured));
         setRedirectUri(data.redirectUri || `${window.location.origin}/auth/ynab/callback`);
-        if (ynabSessionToken && !data.connected) {
+        if (currentToken && !data.connected) {
           onSetYnabSessionToken(null);
         }
       } catch {
@@ -259,7 +254,7 @@ export function YnabConnectorView({
     return () => {
       cancelled = true;
     };
-  }, [ynabSessionToken, onSetYnabSessionToken]);
+  }, [isYnabConnected, onSetYnabSessionToken]);
 
   // Listen for OAuth popup completion via postMessage AND BroadcastChannel (COOP-resilient)
   useEffect(() => {
@@ -367,12 +362,13 @@ export function YnabConnectorView({
 
   // Fetch budgets once connected
   const fetchBudgets = useCallback(async () => {
-    if (!ynabSessionToken) return;
+    const currentToken = ynabTokenRef.current;
+    if (!currentToken) return;
     setIsLoadingBudgets(true);
     setErrorMsg(null);
     try {
       const resp = await fetch(`/api/ynab/budgets?locale=${locale}`, {
-        headers: { Authorization: `Bearer ${ynabSessionToken}` },
+        headers: { Authorization: `Bearer ${currentToken}` },
       });
       const refreshed = resp.headers.get('X-Ynab-Session-Token');
       if (refreshed) onSetYnabSessionToken(refreshed);
@@ -390,18 +386,18 @@ export function YnabConnectorView({
       }
       const list = data.budgets ?? [];
       setBudgets(list);
-      if (list.length > 0 && !list.some((b) => b.id === selectedBudgetId)) {
-        setSelectedBudgetId(list[0].id);
-      }
+      setSelectedBudgetId((prev) =>
+        list.length === 0 ? '' : list.some((b) => b.id === prev) ? prev : list[0].id
+      );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load YNAB budgets');
     } finally {
       setIsLoadingBudgets(false);
     }
-  }, [ynabSessionToken, locale, onSetYnabSessionToken, selectedBudgetId]);
+  }, [locale, onSetYnabSessionToken]);
 
   useEffect(() => {
-    if (ynabSessionToken) {
+    if (isYnabConnected) {
       void fetchBudgets();
     } else {
       setBudgets([]);
@@ -410,12 +406,13 @@ export function YnabConnectorView({
       setAccounts([]);
       setPreview(null);
     }
-  }, [ynabSessionToken, fetchBudgets]);
+  }, [isYnabConnected, fetchBudgets]);
 
   // Fetch categories & accounts when budget changes
   const fetchBudgetDetails = useCallback(
     async (budgetId: string) => {
-      if (!ynabSessionToken || !budgetId) return;
+      const currentToken = ynabTokenRef.current;
+      if (!currentToken || !budgetId) return;
       setIsLoadingDetails(true);
       setErrorMsg(null);
       setPreview(null);
@@ -425,7 +422,7 @@ export function YnabConnectorView({
         const resp = await fetch(
           `/api/ynab/budgets/${encodeURIComponent(budgetId)}/details?locale=${locale}`,
           {
-            headers: { Authorization: `Bearer ${ynabSessionToken}` },
+            headers: { Authorization: `Bearer ${currentToken}` },
           }
         );
         const refreshed = resp.headers.get('X-Ynab-Session-Token');
@@ -481,14 +478,14 @@ export function YnabConnectorView({
         setIsLoadingDetails(false);
       }
     },
-    [ynabSessionToken, locale, onSetYnabSessionToken]
+    [locale, onSetYnabSessionToken]
   );
 
   useEffect(() => {
-    if (selectedBudgetId && ynabSessionToken) {
+    if (selectedBudgetId && isYnabConnected) {
       void fetchBudgetDetails(selectedBudgetId);
     }
-  }, [selectedBudgetId, ynabSessionToken, fetchBudgetDetails]);
+  }, [selectedBudgetId, isYnabConnected, fetchBudgetDetails]);
 
   // Persist non-sensitive mapping preferences whenever updated
   useEffect(() => {
