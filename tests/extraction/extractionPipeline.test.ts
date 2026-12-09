@@ -17,6 +17,7 @@ import {
   executeTemplate,
   isSafeStructuralAnchor,
   matchBestTemplate,
+  normalizeExtractedFieldKey,
   normalizeForMatching,
   parseLocalizedNumber,
   sanitizeUserTemplatesForExecution,
@@ -422,4 +423,15 @@ test('Firestore DB Templates: fingerprint deduplication & server-side sanitizati
   assert.equal(execSafe[0].id, 'tpl_valid_1');
   assert.ok(execSafe[0].fingerprint && execSafe[0].fingerprint.includes('caisse desjardins'));
 });
+
+test('Tier 2 fieldKey normalizer: maps camelCase, snake_case, and LLM shorthand aliases cleanly', () => {
+  assert.equal(normalizeExtractedFieldKey('purchasePrice'), 'purchasePrice');
+  assert.equal(normalizeExtractedFieldKey('purchase_price'), 'purchasePrice');
+  assert.equal(normalizeExtractedFieldKey('Annual Property Tax'), 'annualPropertyTax');
+  assert.equal(normalizeExtractedFieldKey('property_address'), 'propertyAddress');
+  assert.equal(normalizeExtractedFieldKey('closingCosts'), 'buyerClosingDollar');
+  assert.equal(normalizeExtractedFieldKey('principal_balance'), 'remainingBalance');
+  assert.equal(normalizeExtractedFieldKey('unknown_field_xyz'), null);
+});
+
 

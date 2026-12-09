@@ -16,6 +16,7 @@ import { extractLocalTextFromUpload } from './server/extraction/localTextExtract
 import {
   executeTemplate,
   matchBestTemplate,
+  normalizeExtractedFieldKey,
   sanitizeUserTemplatesForExecution,
   synthesizeAndVerifyTemplate,
 } from './server/extraction/templateEngine';
@@ -985,7 +986,14 @@ Return ONLY structured JSON matching the response schema.`;
           return;
         }
 
-        const rawFields = Array.isArray(parsed.extractedFields) ? parsed.extractedFields : [];
+        const rawFieldsContainer = parsed.extractedFields ?? parsed.fields ?? parsed.extracted_fields;
+        const rawFields: unknown[] = Array.isArray(rawFieldsContainer)
+          ? rawFieldsContainer
+          : rawFieldsContainer && typeof rawFieldsContainer === 'object'
+          ? Object.entries(rawFieldsContainer as Record<string, unknown>).map(([k, v]) =>
+              v && typeof v === 'object' ? { fieldKey: k, ...(v as Record<string, unknown>) } : { fieldKey: k, value: v }
+            )
+          : [];
         const llmFieldsByFile = new Map<
           string,
           Array<{ fieldKey: ExtractedFieldKey; value: number | string }>
@@ -994,12 +1002,16 @@ Return ONLY structured JSON matching the response schema.`;
         for (const item of rawFields) {
           if (!item || typeof item !== 'object') continue;
           const rec = item as Record<string, unknown>;
-          const fieldKey = typeof rec.fieldKey === 'string' ? rec.fieldKey : '';
-          if (!ALLOWED_FIELD_KEYS.has(fieldKey)) continue;
+          const fieldKey = normalizeExtractedFieldKey(
+            rec.fieldKey ?? rec.field_key ?? rec.key ?? rec.field ?? rec.name
+          );
+          if (!fieldKey || !ALLOWED_FIELD_KEYS.has(fieldKey)) continue;
 
           const textCandidate =
             typeof rec.rawValue === 'string'
               ? rec.rawValue
+              : typeof rec.raw_value === 'string'
+              ? rec.raw_value
               : typeof rec.textValue === 'string'
               ? rec.textValue
               : typeof rec.value === 'string'
@@ -1008,6 +1020,8 @@ Return ONLY structured JSON matching the response schema.`;
           const numCandidate =
             typeof rec.numericValue === 'number'
               ? rec.numericValue
+              : typeof rec.numeric_value === 'number'
+              ? rec.numeric_value
               : typeof rec.value === 'number'
               ? rec.value
               : undefined;
@@ -1019,6 +1033,8 @@ Return ONLY structured JSON matching the response schema.`;
           const sourceFile = sanitizeFilename(
             typeof rec.sourceFile === 'string' && rec.sourceFile.trim()
               ? rec.sourceFile
+              : typeof rec.source_file === 'string' && rec.source_file.trim()
+              ? rec.source_file
               : docParts[0]?.fileName ?? sanitizedFileNames[0]
           );
           const candidate = {
@@ -1033,7 +1049,7 @@ Return ONLY structured JSON matching the response schema.`;
           mergeExtractedField(candidate);
 
           const perFile = llmFieldsByFile.get(sourceFile) ?? [];
-          perFile.push({ fieldKey: fieldKey as ExtractedFieldKey, value });
+          perFile.push({ fieldKey, value });
           llmFieldsByFile.set(sourceFile, perFile);
         }
 

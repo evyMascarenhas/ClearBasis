@@ -33,6 +33,69 @@ export const ALLOWED_EXTRACTION_FIELD_KEYS = new Set<string>([
   'sqft',
 ]);
 
+const FIELD_KEY_ALIASES: Readonly<Record<string, ExtractedFieldKey>> = {
+  purchaseprice: 'purchasePrice',
+  saleprice: 'purchasePrice',
+  downpaymentdollar: 'downPaymentDollar',
+  downpayment: 'downPaymentDollar',
+  buyerclosingdollar: 'buyerClosingDollar',
+  buyerclosing: 'buyerClosingDollar',
+  buyerclosingcosts: 'buyerClosingDollar',
+  closingcosts: 'buyerClosingDollar',
+  notaryfees: 'buyerClosingDollar',
+  interestrate: 'interestRate',
+  mortgagerate: 'interestRate',
+  rate: 'interestRate',
+  loantermyears: 'loanTermYears',
+  loanterm: 'loanTermYears',
+  amortization: 'loanTermYears',
+  amortizationyears: 'loanTermYears',
+  monthsowned: 'monthsOwned',
+  ownershipmonths: 'monthsOwned',
+  remainingbalance: 'remainingBalance',
+  principalbalance: 'remainingBalance',
+  mortgagebalance: 'remainingBalance',
+  loanbalance: 'remainingBalance',
+  annualpropertytax: 'annualPropertyTax',
+  propertytax: 'annualPropertyTax',
+  municipaltax: 'annualPropertyTax',
+  annualtax: 'annualPropertyTax',
+  annualinsurance: 'annualInsurance',
+  homeinsurance: 'annualInsurance',
+  propertyinsurance: 'annualInsurance',
+  monthlycondofees: 'monthlyCondoFees',
+  condofees: 'monthlyCondoFees',
+  stratafees: 'monthlyCondoFees',
+  hoafees: 'monthlyCondoFees',
+  fixedsellingcosts: 'fixedSellingCosts',
+  sellingcosts: 'fixedSellingCosts',
+  propertyaddress: 'propertyAddress',
+  civicaddress: 'propertyAddress',
+  streetaddress: 'propertyAddress',
+  address: 'propertyAddress',
+  bedrooms: 'bedrooms',
+  beds: 'bedrooms',
+  bathrooms: 'bathrooms',
+  baths: 'bathrooms',
+  sqft: 'sqft',
+  squarefeet: 'sqft',
+  livingarea: 'sqft',
+};
+
+/**
+ * Normalizes LLM-emitted field keys (camelCase, snake_case, spaced labels, or
+ * common shorthand aliases) into a canonical `ExtractedFieldKey`, or `null`.
+ */
+export function normalizeExtractedFieldKey(raw: unknown): ExtractedFieldKey | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (ALLOWED_EXTRACTION_FIELD_KEYS.has(trimmed)) {
+    return trimmed as ExtractedFieldKey;
+  }
+  const compact = trimmed.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return FIELD_KEY_ALIASES[compact] ?? null;
+}
+
 /**
  * Accent- and case-insensitive normalization for reliable bilingual (EN/FR) anchor matching.
  */

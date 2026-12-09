@@ -177,7 +177,7 @@ export class OpenAiAdapter implements AiProviderPort {
 Return ONLY a single valid JSON object matching:
 {
   "summary": "string",
-  "extractedFields": [{ "fieldKey": "string", "rawValue": "string", "numericValue": 0, "sourceFile": "string", "evidence": "string", "confidence": "High|Medium|Low" }],
+  "extractedFields": [{ "fieldKey": "purchasePrice|downPaymentDollar|buyerClosingDollar|interestRate|loanTermYears|monthsOwned|remainingBalance|annualPropertyTax|annualInsurance|monthlyCondoFees|fixedSellingCosts|propertyAddress|bedrooms|bathrooms|sqft", "rawValue": "string", "numericValue": 0, "sourceFile": "string", "evidence": "string", "confidence": "High|Medium|Low" }],
   "extractedImprovements": [{ "name": "string", "category": "kitchen_bath|roof_exterior|systems_mechanical|flooring_interior|addition_structural|landscaping_outdoor|other", "cost": 0, "sourceFile": "string", "evidence": "string", "confidence": "High|Medium|Low" }],
   "warnings": ["string"]
 }`;
