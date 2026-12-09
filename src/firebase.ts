@@ -1,9 +1,10 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
   signOut as firebaseSignOut,
+  type Auth,
   type User,
 } from 'firebase/auth';
 import {
@@ -21,8 +22,15 @@ import {
   Timestamp,
   updateDoc,
   where,
+  type Firestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import defaultFirebaseConfig from '../firebase-applet-config.json';
+import type { ClientFirebaseConfig } from '../shared/domain/config';
+import {
+  loadClientRuntimeConfig,
+  resolveEffectiveFirebaseConfig,
+  type FirebaseConfigSource,
+} from './config/runtimeConfig';
 import {
   CalculatorInputs,
   DocumentParseResult,
@@ -34,9 +42,68 @@ import {
   WorkspaceSnapshotRecord,
 } from './types/calculator';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+const envFirebaseConfig: Partial<ClientFirebaseConfig> = {
+  apiKey: (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim(),
+  authDomain: (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined)?.trim(),
+  projectId: (import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined)?.trim(),
+  appId: (import.meta.env.VITE_FIREBASE_APP_ID as string | undefined)?.trim(),
+  firestoreDatabaseId: (import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID as string | undefined)?.trim(),
+  storageBucket: (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined)?.trim(),
+  messagingSenderId: (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined)?.trim(),
+};
+
+const resolvedFirebase = resolveEffectiveFirebaseConfig(
+  loadClientRuntimeConfig(),
+  envFirebaseConfig,
+  defaultFirebaseConfig
+);
+
+export const firebaseConfigSource: FirebaseConfigSource = resolvedFirebase.source;
+export const activeFirebaseConfig: ClientFirebaseConfig | null = resolvedFirebase.config;
+
+let app: FirebaseApp | null = null;
+let firestoreInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+
+if (resolvedFirebase.config) {
+  try {
+    app = initializeApp({
+      apiKey: resolvedFirebase.config.apiKey,
+      authDomain: resolvedFirebase.config.authDomain,
+      projectId: resolvedFirebase.config.projectId,
+      appId: resolvedFirebase.config.appId,
+      storageBucket: resolvedFirebase.config.storageBucket || undefined,
+      messagingSenderId: resolvedFirebase.config.messagingSenderId || undefined,
+    });
+    firestoreInstance = resolvedFirebase.config.firestoreDatabaseId
+      ? getFirestore(app, resolvedFirebase.config.firestoreDatabaseId)
+      : getFirestore(app);
+    authInstance = getAuth(app);
+  } catch (err) {
+    console.error('Failed to initialize Firebase with active config:', err);
+    app = null;
+    firestoreInstance = null;
+    authInstance = null;
+  }
+}
+
+export const db: Firestore | null = firestoreInstance;
+export const auth: Auth | null = authInstance;
+export const isFirebaseConfigured = Boolean(firestoreInstance && authInstance);
+
+function requireFirestore(): Firestore {
+  if (!firestoreInstance) {
+    throw new Error('Firebase Cloud Sync is not configured. Open Configuration to add your Firebase web credentials.');
+  }
+  return firestoreInstance;
+}
+
+function requireAuth(): Auth {
+  if (!authInstance) {
+    throw new Error('Firebase Auth is not configured. Open Configuration to add your Firebase web credentials.');
+  }
+  return authInstance;
+}
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -71,12 +138,12 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: authInstance?.currentUser?.uid,
+      emailVerified: authInstance?.currentUser?.emailVerified,
+      isAnonymous: authInstance?.currentUser?.isAnonymous,
+      tenantId: authInstance?.currentUser?.tenantId,
       providerIds:
-        auth.currentUser?.providerData?.map((provider) => provider.providerId) || [],
+        authInstance?.currentUser?.providerData?.map((provider) => provider.providerId) || [],
     },
     operationType,
     path,
@@ -85,10 +152,11 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Validate live connection to Firestore on startup
+// Validate live connection to Firestore on startup (only when configured)
 async function testConnection() {
+  if (!firestoreInstance) return;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(firestoreInstance, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
@@ -98,12 +166,13 @@ async function testConnection() {
 void testConnection();
 
 export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
+  const result = await signInWithPopup(requireAuth(), googleProvider);
   return result.user;
 }
 
 export async function signOutUser(): Promise<void> {
-  await firebaseSignOut(auth);
+  if (!authInstance) return;
+  await firebaseSignOut(authInstance);
 }
 
 function generateSafeDocId(prefix: string): string {
@@ -194,7 +263,7 @@ function sanitizeProfileForFirestore(profile: PropertyProfile): PropertyProfile 
 
 export async function ensureUserAccount(uid: string, locale: Locale): Promise<void> {
   const path = `users/${uid}`;
-  const ref = doc(db, 'users', uid);
+  const ref = doc(requireFirestore(), 'users', uid);
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) {
@@ -219,7 +288,7 @@ export async function listSavedWorkspaces(uid: string): Promise<WorkspaceSnapsho
   const path = `users/${uid}/workspaces`;
   try {
     const q = query(
-      collection(db, 'users', uid, 'workspaces'),
+      collection(requireFirestore(), 'users', uid, 'workspaces'),
       where('ownerId', '==', uid),
       limit(25)
     );
@@ -268,7 +337,7 @@ export async function saveWorkspaceSnapshot(params: {
   const cleanTarget = clampNum(Math.round(targetSalePrice), 0, 500000000);
 
   try {
-    await setDoc(doc(db, 'users', uid, 'workspaces', id), {
+    await setDoc(doc(requireFirestore(), 'users', uid, 'workspaces', id), {
       ownerId: uid,
       title: cleanTitle,
       address: cleanProfile.address,
@@ -328,7 +397,7 @@ export async function updateWorkspaceSnapshot(params: {
   const cleanTarget = clampNum(Math.round(targetSalePrice), 0, 500000000);
 
   try {
-    await updateDoc(doc(db, 'users', uid, 'workspaces', workspaceId), {
+    await updateDoc(doc(requireFirestore(), 'users', uid, 'workspaces', workspaceId), {
       title: cleanTitle,
       address: cleanProfile.address,
       locale,
@@ -360,7 +429,7 @@ export async function updateWorkspaceSnapshot(params: {
 export async function deleteWorkspaceSnapshot(uid: string, workspaceId: string): Promise<void> {
   const path = `users/${uid}/workspaces/${workspaceId}`;
   try {
-    await deleteDoc(doc(db, 'users', uid, 'workspaces', workspaceId));
+    await deleteDoc(doc(requireFirestore(), 'users', uid, 'workspaces', workspaceId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -370,7 +439,7 @@ export async function listParsedDocuments(uid: string): Promise<ParsedDocumentRe
   const path = `users/${uid}/documents`;
   try {
     const q = query(
-      collection(db, 'users', uid, 'documents'),
+      collection(requireFirestore(), 'users', uid, 'documents'),
       where('ownerId', '==', uid),
       limit(30)
     );
@@ -452,7 +521,7 @@ export async function saveParsedDocumentRecord(params: {
   const safeImpCount = clampNum(Math.round(appliedImprovementCount), 0, 30);
 
   try {
-    await setDoc(doc(db, 'users', uid, 'documents', id), {
+    await setDoc(doc(requireFirestore(), 'users', uid, 'documents', id), {
       ownerId: uid,
       fileNames: cleanFileNames,
       documentSummary: cleanSummary,
@@ -494,7 +563,7 @@ export async function markParsedDocumentApplied(params: {
   const { uid, docId, appliedFieldCount, appliedImprovementCount } = params;
   const path = `users/${uid}/documents/${docId}`;
   try {
-    await updateDoc(doc(db, 'users', uid, 'documents', docId), {
+    await updateDoc(doc(requireFirestore(), 'users', uid, 'documents', docId), {
       status: 'applied',
       appliedFieldCount: clampNum(Math.round(appliedFieldCount), 0, 25),
       appliedImprovementCount: clampNum(Math.round(appliedImprovementCount), 0, 30),
@@ -508,7 +577,7 @@ export async function markParsedDocumentApplied(params: {
 export async function deleteParsedDocumentRecord(uid: string, docId: string): Promise<void> {
   const path = `users/${uid}/documents/${docId}`;
   try {
-    await deleteDoc(doc(db, 'users', uid, 'documents', docId));
+    await deleteDoc(doc(requireFirestore(), 'users', uid, 'documents', docId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

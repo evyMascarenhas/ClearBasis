@@ -4,6 +4,7 @@ import {
   ALLOWED_IMPROVEMENT_CATEGORIES,
   classifyImprovementCategory,
 } from '../shared/domain/improvementClassifier';
+import type { ServerConfigStore } from './config/configStore';
 import { createRateLimiter, getCanonicalAppOrigin } from './middleware/security';
 
 const YNAB_OAUTH_AUTHORIZE_URL = 'https://app.ynab.com/oauth/authorize';
@@ -123,7 +124,13 @@ function pruneLocalGuards(): void {
   }
 }
 
+let activeConfigStore: ServerConfigStore | null = null;
+
 function getYnabCredentials(): { clientId: string; clientSecret: string } {
+  if (activeConfigStore) {
+    const { clientId, clientSecret } = activeConfigStore.getYnabCredentials();
+    return { clientId, clientSecret };
+  }
   return {
     clientId: process.env.YNAB_CLIENT_ID?.trim() ?? '',
     clientSecret: process.env.YNAB_CLIENT_SECRET?.trim() ?? '',
@@ -131,6 +138,9 @@ function getYnabCredentials(): { clientId: string; clientSecret: string } {
 }
 
 function getYnabRedirectUri(port: number): string {
+  if (activeConfigStore) {
+    return activeConfigStore.getYnabRedirectUri();
+  }
   const appUrl = process.env.APP_URL?.trim();
   if (appUrl) {
     return `${appUrl.replace(/\/+$/, '')}/auth/ynab/callback`;
@@ -611,7 +621,13 @@ function computeWindowMonths(sinceDate: string, untilDate: string): number {
   return Math.max(1, Math.round(months * 10) / 10);
 }
 
-export function registerYnabRoutes(app: Express, port: number): void {
+export function registerYnabRoutes(
+  app: Express,
+  port: number,
+  configStore?: ServerConfigStore
+): void {
+  activeConfigStore = configStore ?? null;
+
   const ynabApiLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
     maxRequests: 60,
@@ -656,8 +672,8 @@ export function registerYnabRoutes(app: Express, port: number): void {
     if (!clientId || !clientSecret) {
       res.status(503).json({
         error: isFr
-          ? 'L’intégration OAuth YNAB n’est pas encore configurée. Ajoutez YNAB_CLIENT_ID et YNAB_CLIENT_SECRET dans Paramètres > Secrets.'
-          : 'YNAB OAuth is not configured yet. Add YNAB_CLIENT_ID and YNAB_CLIENT_SECRET in Settings > Secrets.',
+          ? 'L’intégration OAuth YNAB n’est pas encore configurée. Ouvrez Configuration pour ajouter YNAB_CLIENT_ID et YNAB_CLIENT_SECRET.'
+          : 'YNAB OAuth is not configured yet. Open Configuration to add YNAB_CLIENT_ID and YNAB_CLIENT_SECRET.',
       });
       return;
     }
@@ -714,7 +730,9 @@ export function registerYnabRoutes(app: Express, port: number): void {
   // 3. OAuth Callback Handler (registers both trailing and non-trailing slash)
   const handleCallback = async (req: Request, res: Response) => {
     pruneLocalGuards();
-    const targetOrigin = getCanonicalAppOrigin(port);
+    const targetOrigin = activeConfigStore
+      ? activeConfigStore.getAppUrl()
+      : getCanonicalAppOrigin(port);
     const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
     const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
     const oauthError = typeof req.query.error === 'string' ? req.query.error.trim() : '';

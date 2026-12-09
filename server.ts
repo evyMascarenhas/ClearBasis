@@ -4,7 +4,14 @@ import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import {
+  formatAiProviderError,
+  resolveAiProviderForRequest,
+} from './server/ai/providerFactory';
+import type { AiDocumentPart } from './server/ai/types';
+import { ServerConfigStore } from './server/config/configStore';
+import { registerConfigRoutes } from './server/configRoutes';
 import {
   createRateLimiter,
   enforceSameOrigin,
@@ -18,19 +25,6 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
-
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
 
 function sanitizeHttpUrl(url: unknown): string | undefined {
   if (typeof url !== 'string') return undefined;
@@ -179,54 +173,19 @@ function setCachedMarketComps(key: string, payload: Record<string, unknown>): vo
   });
 }
 
-async function generateWithFreeTierFallback(
-  ai: GoogleGenAI,
-  buildRequest: (model: string) => Parameters<typeof ai.models.generateContent>[0]
-): Promise<Awaited<ReturnType<typeof ai.models.generateContent>>> {
-  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-  let lastErr: unknown = null;
-
-  for (const modelName of candidateModels) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        return await ai.models.generateContent(buildRequest(modelName));
-      } catch (err: unknown) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        const isQuota = msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429');
-        const isTransient =
-          msg.includes('503') ||
-          msg.includes('UNAVAILABLE') ||
-          msg.includes('high demand') ||
-          msg.includes('overloaded');
-
-        if (isQuota) {
-          // Quota bucket exhausted for this model — try the next free-tier model immediately
-          break;
-        }
-        if (isTransient) {
-          if (attempt < 2) {
-            await new Promise((resolve) => setTimeout(resolve, attempt * 900));
-            continue;
-          }
-          break;
-        }
-        throw err;
-      }
-    }
-  }
-
-  throw lastErr ?? new Error('503 UNAVAILABLE');
-}
-
 async function createApp() {
   const app = express();
+  const configStore = new ServerConfigStore({ port: PORT });
+
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
   app.use(securityHeadersMiddleware(isProd));
   app.use('/api', enforceSameOrigin(PORT, isProd));
   app.use(express.json({ limit: '100kb' }));
+
+  // --- Runtime Configuration & Connection Testing Routes ---
+  registerConfigRoutes(app, configStore);
 
   const marketCompsLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
@@ -268,7 +227,12 @@ async function createApp() {
       const fullBreakEvenPrice = toSafeNumber(body.fullBreakEvenPrice, 0);
       const targetProfitMarginPercent = toSafeNumber(body.targetProfitMarginPercent, 0);
 
+      // Resolve pluggable AI provider (BYOK headers > server config > env) before caching
+      const aiProvider = resolveAiProviderForRequest(req, configStore);
+
       const cacheKey = [
+        aiProvider.id,
+        aiProvider.model,
         locale,
         address.toLowerCase().replace(/\s+/g, ' '),
         propertyType,
@@ -283,16 +247,6 @@ async function createApp() {
         return;
       }
 
-      const ai = getGeminiClient();
-      if (!ai) {
-        res.status(503).json({
-          error: isFr
-            ? 'La recherche de comparables nécessite une clé API Gemini (GEMINI_API_KEY dans les secrets).'
-            : 'Market search requires a Gemini API key. Check that GEMINI_API_KEY is configured in Settings > Secrets.',
-        });
-        return;
-      }
-
       const specsParts: string[] = [propertyType];
       if (bedrooms !== null && bedrooms > 0) specsParts.push(`${bedrooms} bed`);
       if (bathrooms !== null && bathrooms > 0) specsParts.push(`${bathrooms} bath`);
@@ -303,7 +257,7 @@ async function createApp() {
         : 'Write the narrative fields ("normalizedArea", "summary", "pricingAdvice", "distanceOrArea", "dateLabel", and "notes") in Canadian English.';
 
       const systemInstruction = `You are a Canadian residential real estate comparative market analyst.
-Use Google Search to find real, current comparable homes recently sold or currently listed for sale in Canada near the user's address, neighbourhood, or postal code (consulting Canadian sources such as Realtor.ca, Centris, HouseSigma, Zolo, Redfin Canada, REW, and local Canadian real estate boards like TRREB, QPAREB/APCIQ, REBGV, CREB, OREB).
+Use web search to find real, current comparable homes recently sold or currently listed for sale in Canada near the user's address, neighbourhood, or postal code (consulting Canadian sources such as Realtor.ca, Centris, HouseSigma, Zolo, Redfin Canada, REW, and local Canadian real estate boards like TRREB, QPAREB/APCIQ, REBGV, CREB, OREB).
 Be strictly factual and grounded in search results:
 - Never fabricate street addresses or fake MLS / Centris numbers. If exact street-level comps are unavailable, report genuine nearby neighbourhood sales, active listings, or postal-code / city benchmarks found in search results and label status honestly as "Sold", "Active", "Pending", or "Estimated".
 - ${outputLanguageDirective}
@@ -342,17 +296,12 @@ Include 4 to 6 comparables when available in search results. All price values mu
 
 Search recent sold homes, active listings, and median home value / price-per-sqft data around "${address}" in Canada for similar ${specsParts.join(', ')} properties. Return the structured JSON comparison.`;
 
-      const response = await generateWithFreeTierFallback(ai, (modelName) => ({
-        model: modelName,
-        contents: userPrompt,
-        config: {
-          systemInstruction,
-          tools: [{ googleSearch: {} }],
-        },
-      }));
+      const aiResult = await aiProvider.searchMarketComps({
+        systemInstruction,
+        userPrompt,
+      });
 
-      const rawText = response.text ?? '';
-      const parsed = extractJsonObject(rawText);
+      const parsed = extractJsonObject(aiResult.rawText);
 
       if (!parsed) {
         res.status(502).json({
@@ -363,23 +312,7 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
         return;
       }
 
-      // Extract grounded search sources
-      const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-      const seenUrls = new Set<string>();
-      const sources: { title: string; uri: string }[] = [];
-      for (const chunk of chunks) {
-        const uri = sanitizeHttpUrl(chunk.web?.uri);
-        if (uri && !seenUrls.has(uri)) {
-          seenUrls.add(uri);
-          sources.push({
-            title:
-              typeof chunk.web?.title === 'string' && chunk.web.title.trim()
-                ? chunk.web.title.trim()
-                : new URL(uri).hostname.replace(/^www\./, ''),
-            uri,
-          });
-        }
-      }
+      const sources = aiResult.sources;
 
       const rawComps = Array.isArray(parsed.comparables) ? parsed.comparables : [];
       const comparables = rawComps
@@ -480,33 +413,9 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
       res.json(responsePayload);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unexpected server error';
-      const isQuotaError = message.includes('RESOURCE_EXHAUSTED') || message.includes('429');
-      if (isQuotaError) {
-        console.warn('Market comps quota limit reached across free-tier models.');
-        res.status(429).json({
-          error: isFr
-            ? 'Limite de requêtes atteinte pour la recherche de comparables. Vous pouvez saisir votre propre estimation manuelle ci-dessous ou réessayer plus tard.'
-            : 'Market search quota limit reached. You can enter your own manual market price estimate below, wait for quota reset, or add a paid API key in Settings > Secrets.',
-        });
-        return;
-      }
-
       console.error('Market comps lookup failed:', message);
-
-      if (message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED') || message.includes('403')) {
-        res.status(403).json({
-          error: isFr
-            ? 'Impossible d’authentifier la clé API Gemini. Vérifiez votre clé dans Paramètres > Secrets.'
-            : 'Unable to authenticate with the Gemini API. Please check your API key in Settings > Secrets.',
-        });
-        return;
-      }
-
-      res.status(502).json({
-        error: isFr
-          ? 'Impossible de compléter la recherche de comparables pour le moment. Veuillez réessayer sous peu.'
-          : 'Unable to complete the market comps search right now. Please try again shortly.',
-      });
+      const { status, error } = formatAiProviderError(err, isFr, 'market');
+      res.status(status).json({ error });
     }
   });
 
@@ -712,21 +621,10 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
           return;
         }
 
-        const ai = getGeminiClient();
-        if (!ai) {
-          res.status(503).json({
-            error: isFr
-              ? 'L’extraction automatique nécessite une clé API Gemini (GEMINI_API_KEY dans les secrets).'
-              : 'Document parsing requires a Gemini API key. Check that GEMINI_API_KEY is configured in Settings > Secrets.',
-          });
-          return;
-        }
+        const aiProvider = resolveAiProviderForRequest(req, configStore);
 
         const sanitizedFileNames: string[] = [];
-        const parts: Array<
-          | { text: string }
-          | { inlineData: { mimeType: string; data: string } }
-        > = [];
+        const docParts: AiDocumentPart[] = [];
 
         for (const file of files) {
           const cleanName = sanitizeFilename(file.originalname);
@@ -743,17 +641,19 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
           sanitizedFileNames.push(cleanName);
 
           if (verified.kind === 'binary') {
-            parts.push({ text: `[Uploaded File: ${cleanName}]` });
-            parts.push({
-              inlineData: {
-                mimeType: verified.mimeType,
-                data: file.buffer.toString('base64'),
-              },
+            docParts.push({
+              kind: 'binary',
+              fileName: cleanName,
+              mimeType: verified.mimeType,
+              base64Data: file.buffer.toString('base64'),
             });
           } else {
             const decodedText = file.buffer.toString('utf8').slice(0, MAX_TEXT_CHARS);
-            parts.push({
-              text: `[Uploaded File: ${cleanName}]\n${decodedText}`,
+            docParts.push({
+              kind: 'text',
+              fileName: cleanName,
+              mimeType: verified.mimeType,
+              text: decodedText,
             });
           }
         }
@@ -793,11 +693,7 @@ CRITICAL FORMATTING RULES:
 
 Return ONLY structured JSON matching the response schema.`;
 
-        parts.push({ text: promptText });
-
-        const parseConfig = {
-          responseMimeType: 'application/json',
-          responseSchema: {
+        const geminiResponseSchema = {
             type: Type.OBJECT,
             properties: {
               summary: {
@@ -902,18 +798,15 @@ Return ONLY structured JSON matching the response schema.`;
               },
             },
             required: ['summary', 'extractedFields', 'extractedImprovements', 'warnings'],
-          },
         };
 
-        // Retry transient 503 high-demand spikes and fall back between free-tier multimodal models on 429/503
-        const response = await generateWithFreeTierFallback(ai, (modelName) => ({
-          model: modelName,
-          contents: [{ role: 'user', parts }],
-          config: parseConfig,
-        }));
+        const aiResult = await aiProvider.extractDocuments({
+          promptText,
+          parts: docParts,
+          geminiResponseSchema,
+        });
 
-        const rawText = response.text ?? '';
-        const parsed = extractJsonObject(rawText);
+        const parsed = extractJsonObject(aiResult.rawText);
 
         if (!parsed) {
           res.status(502).json({
@@ -1057,47 +950,9 @@ Return ONLY structured JSON matching the response schema.`;
         });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Unexpected server error';
-        if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
-          console.warn('Document parsing quota limit reached across free-tier models.');
-          res.status(429).json({
-            error: isFr
-              ? 'Limite de requêtes atteinte pour l’analyse de documents. Réessayez dans un moment ou ajoutez une clé API dans Paramètres > Secrets.'
-              : 'Document parsing quota limit reached. Please wait a moment and try again, or add a paid API key in Settings > Secrets.',
-          });
-          return;
-        }
         console.error('Document parsing failed:', message);
-
-        if (
-          message.includes('API_KEY_INVALID') ||
-          message.includes('PERMISSION_DENIED') ||
-          message.includes('403')
-        ) {
-          res.status(403).json({
-            error: isFr
-              ? 'Impossible d’authentifier la clé API Gemini. Vérifiez votre clé dans Paramètres > Secrets.'
-              : 'Unable to authenticate with the Gemini API. Please check your API key in Settings > Secrets.',
-          });
-          return;
-        }
-        if (
-          message.includes('503') ||
-          message.includes('UNAVAILABLE') ||
-          message.includes('high demand')
-        ) {
-          res.status(503).json({
-            error: isFr
-              ? 'Le service d’analyse de documents connaît une forte demande temporaire. Veuillez réessayer dans quelques secondes.'
-              : 'The document analysis service is temporarily experiencing high demand. Please wait a few seconds and try again.',
-          });
-          return;
-        }
-
-        res.status(502).json({
-          error: isFr
-            ? 'Impossible d’analyser ces documents pour le moment. Veuillez réessayer.'
-            : 'Unable to analyze these documents right now. Please try again shortly.',
-        });
+        const { status, error } = formatAiProviderError(err, isFr, 'documents');
+        res.status(status).json({ error });
       } finally {
         // Explicit parse-and-discard: release buffer references immediately
         for (const f of files) {
@@ -1108,7 +963,7 @@ Return ONLY structured JSON matching the response schema.`;
   });
 
   // --- YNAB OAuth 2.0 & Read-Only Budget/Category Sync Proxy ---
-  registerYnabRoutes(app, PORT);
+  registerYnabRoutes(app, PORT, configStore);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

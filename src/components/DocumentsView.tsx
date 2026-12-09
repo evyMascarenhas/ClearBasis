@@ -70,6 +70,7 @@ interface DocumentsViewProps {
     improvements: ExtractedImprovementItem[]
   ) => void;
   onNavigateView: (view: ActiveView) => void;
+  aiRequestHeaders?: Record<string, string>;
 }
 
 const MAX_FILES = 5;
@@ -127,6 +128,7 @@ export function DocumentsView({
   onDeleteDocumentRecord,
   onApplyExtractedData,
   onNavigateView,
+  aiRequestHeaders,
 }: DocumentsViewProps) {
   const { locale, t } = useLocale();
   const fmt = (val: number, sign = false) => formatCurrency(val, sign, locale);
@@ -279,6 +281,7 @@ export function DocumentsView({
 
       const response = await fetch('/api/parse-documents', {
         method: 'POST',
+        headers: aiRequestHeaders,
         body: formData,
       });
 

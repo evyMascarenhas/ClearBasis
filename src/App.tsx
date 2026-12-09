@@ -12,7 +12,18 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header, type SaveState } from './components/Header';
 import { MarketCompsView } from './components/MarketCompsView';
 import { ScenariosView } from './components/ScenariosView';
+import { SettingsView } from './components/SettingsView';
 import { YnabConnectorView } from './components/YnabConnectorView';
+import {
+  buildAiRequestHeaders,
+  loadClientRuntimeConfig,
+  resolveEffectiveGoogleMapsKey,
+  saveClientRuntimeConfig,
+} from './config/runtimeConfig';
+import type {
+  ByokAiSessionConfig,
+  ClientRuntimeConfig,
+} from '../shared/domain/config';
 import {
   auth,
   deleteParsedDocumentRecord,
@@ -58,9 +69,8 @@ import {
   type WorkspaceIngestionPatch,
 } from './utils/calculations';
 
-const GOOGLE_MAPS_API_KEY =
+const ENV_GOOGLE_MAPS_API_KEY =
   (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() ?? '';
-const MAPS_ENABLED = GOOGLE_MAPS_API_KEY.length > 0;
 
 // Bumped to v2 so users cleanly receive Canadian defaults (CAD, 25y, CRA PRE, CMHC)
 const STORAGE_KEY = 'clearbasis_ca_breakeven_v2';
@@ -150,6 +160,26 @@ function ClearBasisApp() {
   // Opaque YNAB session token kept strictly in JS memory (never written to browser storage)
   const [ynabSessionToken, setYnabSessionToken] = useState<string | null>(null);
 
+  // Runtime client configuration (public overrides in localStorage) + BYOK AI key strictly in JS memory
+  const [runtimeConfig, setRuntimeConfig] = useState<ClientRuntimeConfig>(loadClientRuntimeConfig);
+  const [byokAiConfig, setByokAiConfig] = useState<ByokAiSessionConfig | null>(null);
+
+  const handleUpdateRuntimeConfig = useCallback((next: ClientRuntimeConfig) => {
+    setRuntimeConfig(next);
+    saveClientRuntimeConfig(next);
+  }, []);
+
+  const effectiveMaps = useMemo(
+    () => resolveEffectiveGoogleMapsKey(runtimeConfig, ENV_GOOGLE_MAPS_API_KEY),
+    [runtimeConfig]
+  );
+  const mapsEnabled = effectiveMaps.apiKey.length > 0;
+
+  const aiRequestHeaders = useMemo(
+    () => buildAiRequestHeaders(byokAiConfig, runtimeConfig),
+    [byokAiConfig, runtimeConfig]
+  );
+
   const hasUserEditedRef = useRef(false);
   const lastSavedSignatureRef = useRef<string>('');
   const latestSignatureRef = useRef<string>('');
@@ -176,8 +206,13 @@ function ClearBasisApp() {
   );
   latestSignatureRef.current = currentStateSignature;
 
-  // Firebase auth subscription
+  // Firebase auth subscription (degrades cleanly to local-only mode if Firebase is unconfigured)
   useEffect(() => {
+    if (!auth) {
+      setUser(null);
+      setAuthReady(true);
+      return;
+    }
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
@@ -528,7 +563,10 @@ function ClearBasisApp() {
     try {
       const response = await fetch('/api/market-comps', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...aiRequestHeaders,
+        },
         body: JSON.stringify({
           locale,
           address: trimmedAddress,
@@ -813,6 +851,7 @@ function ClearBasisApp() {
         saveState={saveState}
         activeWorkspaceId={activeWorkspaceId}
         savedWorkspaces={savedWorkspaces}
+        hasByokAiKey={Boolean(byokAiConfig?.apiKey)}
         onSelectView={handleSelectView}
         onExportCsv={handleExportCsv}
         onSignIn={() => handleSignIn(false)}
@@ -963,7 +1002,7 @@ function ClearBasisApp() {
                   propertyProfile={propertyProfile}
                   marketReport={marketReport}
                   isLoadingMarket={isLoadingMarket}
-                  mapsEnabled={MAPS_ENABLED}
+                  mapsEnabled={mapsEnabled}
                   onSimulatedPriceChange={(price) => setCustomSimulatedPrice(price)}
                   onTargetProfitMarginChange={(pct) =>
                     handleUpdateField('targetProfitMarginPercent', pct)
@@ -1001,6 +1040,7 @@ function ClearBasisApp() {
             onDeleteDocumentRecord={handleDeleteDocumentRecord}
             onApplyExtractedData={handleApplyExtractedData}
             onNavigateView={handleSelectView}
+            aiRequestHeaders={aiRequestHeaders}
           />
         )}
 
@@ -1023,7 +1063,7 @@ function ClearBasisApp() {
             report={marketReport}
             isLoading={isLoadingMarket}
             error={marketError}
-            mapsEnabled={MAPS_ENABLED}
+            mapsEnabled={mapsEnabled}
             onUpdateProfile={handleUpdatePropertyProfile}
             onSearchComps={() => handleSearchMarketComps(false)}
             onLoadPriceIntoSimulator={(price) => setCustomSimulatedPrice(price)}
@@ -1056,6 +1096,17 @@ function ClearBasisApp() {
             onNavigateView={handleSelectView}
           />
         )}
+
+        {activeView === 'settings' && (
+          <SettingsView
+            runtimeConfig={runtimeConfig}
+            byokAiConfig={byokAiConfig}
+            mapsKeySource={effectiveMaps.source}
+            onUpdateRuntimeConfig={handleUpdateRuntimeConfig}
+            onSetByokAiConfig={setByokAiConfig}
+            onNavigateView={handleSelectView}
+          />
+        )}
       </main>
 
       <footer className="border-t border-slate-200 bg-white mt-12">
@@ -1082,6 +1133,13 @@ function ClearBasisApp() {
             ).
           </span>
           <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => handleSelectView('settings')}
+              className="hover:text-slate-800 transition-colors cursor-pointer"
+            >
+              {locale === 'fr' ? 'Configuration' : 'Configuration'}
+            </button>
             <button
               type="button"
               onClick={() => handleSelectView('breakdown')}
@@ -1130,9 +1188,14 @@ function ClearBasisApp() {
     </div>
   );
 
-  if (MAPS_ENABLED) {
+  if (mapsEnabled) {
     return (
-      <APIProvider apiKey={GOOGLE_MAPS_API_KEY} language="en" region="CA">
+      <APIProvider
+        key={effectiveMaps.apiKey}
+        apiKey={effectiveMaps.apiKey}
+        language="en"
+        region="CA"
+      >
         {appContent}
       </APIProvider>
     );

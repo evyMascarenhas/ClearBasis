@@ -234,7 +234,8 @@ export type ActiveView =
   | 'market'
   | 'breakdown'
   | 'amortization'
-  | 'scenarios';
+  | 'scenarios'
+  | 'settings';
 
 export type ExtractedFieldKey =
   | 'purchasePrice'

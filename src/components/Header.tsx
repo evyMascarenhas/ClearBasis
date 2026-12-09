@@ -10,6 +10,7 @@ import {
   LogIn,
   LogOut,
   Save,
+  Settings,
 } from 'lucide-react';
 import { useLocale } from '../i18n/LocaleContext';
 import { ActiveView, WorkspaceSnapshotRecord } from '../types/calculator';
@@ -25,6 +26,7 @@ interface HeaderProps {
   saveState: SaveState;
   activeWorkspaceId: string | null;
   savedWorkspaces: WorkspaceSnapshotRecord[];
+  hasByokAiKey?: boolean;
   onSelectView: (view: ActiveView) => void;
   onExportCsv: () => void;
   onSignIn: () => Promise<void>;
@@ -41,6 +43,7 @@ export function Header({
   saveState,
   activeWorkspaceId,
   savedWorkspaces,
+  hasByokAiKey = false,
   onSelectView,
   onExportCsv,
   onSignIn,
@@ -193,6 +196,27 @@ export function Header({
                 ? t.nav.saved
                 : t.nav.save}
             </span>
+          </button>
+
+          {/* Configuration / Settings */}
+          <button
+            type="button"
+            onClick={() => onSelectView('settings')}
+            aria-label={locale === 'fr' ? 'Configuration et clés API' : 'Configuration & API Keys'}
+            title={locale === 'fr' ? 'Configuration et clés API' : 'Configuration & API Keys'}
+            className={`relative inline-flex items-center justify-center p-2 rounded-lg border transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700 ${
+              activeView === 'settings'
+                ? 'bg-teal-50 border-teal-300 text-teal-800'
+                : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900'
+            }`}
+          >
+            <Settings className="w-4 h-4" aria-hidden="true" />
+            {hasByokAiKey && (
+              <span
+                aria-hidden="true"
+                className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white"
+              />
+            )}
           </button>
 
           {/* Export CSV */}
