@@ -511,6 +511,66 @@ test('Template Compiler: learns space-separated same-line and two-line PDF table
   assert.equal(byKey.get('interestRate'), 5.15);
 });
 
+test('Tier 1 regression: extracts MONTANT TOTAL when trailing label text sits on same line and amount is 2 lines below with spaced decimal', () => {
+  const notaryMultiLine = [
+    'ÉTUDE DE ME EXEMPLE, NOTAIRE',
+    'FACTURE — PRÊT / ACHAT',
+    'Honoraires pour services professionnels',
+    'MONTANT TOTAL À PAYER (taxes incluses)',
+    'CAD',
+    '2 250 , 00 $',
+  ].join('\n');
+
+  const matched = matchBestTemplate(notaryMultiLine, 'pdf', BUILTIN_EXTRACTION_TEMPLATES);
+  assert.ok(matched);
+  assert.equal(matched.id, 'builtin-qc-notary-invoice-v1');
+
+  const fields = executeTemplate(notaryMultiLine, 'pret_achat.pdf', matched);
+  const byKey = new Map(fields.map((f) => [f.fieldKey, f.value]));
+  assert.equal(byKey.get('buyerClosingDollar'), 2250);
+});
+
+test('Tier 0 PDF /ToUnicode CMap: decodes Identity-H TrueType subset hex glyph IDs', () => {
+  const cmapStream = [
+    '/CIDInit /ProcSet findresource begin',
+    '1 beginbfrange',
+    '<0013> <001C> <0030>', // 0x0013..0x001C -> '0'..'9'
+    'endbfrange',
+    '2 beginbfchar',
+    '<0003> <0020>', // space
+    '<000F> <002C>', // comma
+    'endbfchar',
+    'endcmap',
+  ].join('\n');
+
+  // 0015='2', 0003=' ', 0015='2', 0018='5', 0013='0', 000F=',', 0013='0', 0013='0' -> "2 250,00"
+  const textStream = [
+    'BT',
+    '(NOTAIRE - PRET / ACHAT - MONTANT TOTAL) Tj',
+    '0 -16 Td',
+    '<00150003001500180013000F00130013> Tj',
+    'ET',
+  ].join('\n');
+
+  const deflatedCmap = zlib.deflateSync(Buffer.from(cmapStream, 'latin1'));
+  const deflatedText = zlib.deflateSync(Buffer.from(textStream, 'latin1'));
+  const pdfBuf = Buffer.concat([
+    Buffer.from('%PDF-1.4\n', 'latin1'),
+    Buffer.from(`1 0 obj << /Filter /FlateDecode /Length ${deflatedCmap.length} >>\nstream\n`, 'latin1'),
+    deflatedCmap,
+    Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    Buffer.from(`2 0 obj << /Filter /FlateDecode /Length ${deflatedText.length} >>\nstream\n`, 'latin1'),
+    deflatedText,
+    Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1'),
+  ]);
+
+  const res = extractTextFromPdfBuffer(pdfBuf);
+  assert.ok(res.text, 'Expected CMap-decoded text');
+  assert.ok(res.stats.cmapEntries && res.stats.cmapEntries >= 12);
+  assert.ok(res.text.includes('2 250,00'), `Expected CMap digits in: ${res.text}`);
+});
+
+
 
 
 

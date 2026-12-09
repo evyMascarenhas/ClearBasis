@@ -3,6 +3,7 @@ import zlib from 'zlib';
 export interface LocalTextExtractionStats {
   streamCount: number;
   textStreamCount: number;
+  cmapEntries?: number;
   rawChars: number;
   lineCount: number;
   printableRatio: number;
@@ -52,8 +53,72 @@ function decodePdfLiteralString(raw: string): string {
   return out;
 }
 
-function decodePdfHexString(hex: string): string {
+function hexToUtf16String(hex: string): string {
   const clean = hex.replace(/\s+/g, '');
+  if (clean.length === 0) return '';
+  const padded = clean.length % 2 === 1 ? `0${clean}` : clean;
+  if (padded.length <= 4) {
+    return String.fromCodePoint(parseInt(padded, 16));
+  }
+  let out = '';
+  for (let i = 0; i + 3 < padded.length; i += 4) {
+    out += String.fromCharCode(parseInt(padded.slice(i, i + 4), 16));
+  }
+  return out;
+}
+
+/**
+ * Parses PDF /ToUnicode CMap tables (`beginbfchar` and `beginbfrange`) so
+ * Identity-H TrueType subset glyph codes decode cleanly to Unicode characters.
+ */
+function parseToUnicodeCMap(streamText: string, cmap: Map<string, string>): void {
+  // 1. beginbfchar ... endbfchar
+  const bfCharBlocks = streamText.match(/beginbfchar([\s\S]*?)endbfchar/g) ?? [];
+  for (const block of bfCharBlocks) {
+    const pairs = block.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g);
+    for (const m of pairs) {
+      const src = m[1].toUpperCase();
+      const dst = hexToUtf16String(m[2]);
+      if (dst) cmap.set(src, dst);
+    }
+  }
+
+  // 2. beginbfrange ... endbfrange
+  const bfRangeBlocks = streamText.match(/beginbfrange([\s\S]*?)endbfrange/g) ?? [];
+  for (const block of bfRangeBlocks) {
+    // Array form: <start> <end> [<dst1> <dst2> ...]
+    const arrayRanges = block.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*\[([^\]]+)\]/g);
+    for (const m of arrayRanges) {
+      const start = parseInt(m[1], 16);
+      const end = parseInt(m[2], 16);
+      const hexLen = m[1].length;
+      const dsts = Array.from(m[3].matchAll(/<([0-9a-fA-F]+)>/g), (d) => d[1]);
+      const count = Math.min(256, Math.max(0, end - start + 1), dsts.length);
+      for (let k = 0; k < count; k++) {
+        const srcHex = (start + k).toString(16).toUpperCase().padStart(hexLen, '0');
+        const dst = hexToUtf16String(dsts[k]);
+        if (dst) cmap.set(srcHex, dst);
+      }
+    }
+
+    // Scalar form: <start> <end> <dstStart>
+    const scalarRanges = block.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g);
+    for (const m of scalarRanges) {
+      const start = parseInt(m[1], 16);
+      const end = parseInt(m[2], 16);
+      const dstStart = parseInt(m[3], 16);
+      const hexLen = m[1].length;
+      const count = Math.min(256, Math.max(0, end - start + 1));
+      for (let k = 0; k < count; k++) {
+        const srcHex = (start + k).toString(16).toUpperCase().padStart(hexLen, '0');
+        cmap.set(srcHex, String.fromCodePoint(dstStart + k));
+      }
+    }
+  }
+}
+
+function decodePdfHexString(hex: string, cmap?: Map<string, string>): string {
+  const clean = hex.replace(/\s+/g, '').toUpperCase();
   if (clean.length < 2) return '';
   const padded = clean.length % 2 === 1 ? `${clean}0` : clean;
   const bytes = Buffer.from(padded, 'hex');
@@ -65,10 +130,42 @@ function decodePdfHexString(hex: string): string {
     }
     return out;
   }
+
+  // If CMap is available and raw bytes contain non-printable glyph IDs (Identity-H), map via CMap
+  const hasControlBytes = bytes.some((b) => b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d);
+  if (cmap && cmap.size > 0 && hasControlBytes) {
+    // Try 4-hex-digit (2-byte CID) chunks first
+    if (padded.length % 4 === 0) {
+      let mapped = '';
+      let hits = 0;
+      for (let i = 0; i < padded.length; i += 4) {
+        const code = padded.slice(i, i + 4);
+        const ch = cmap.get(code);
+        if (ch !== undefined) {
+          mapped += ch;
+          hits++;
+        }
+      }
+      if (hits > 0) return mapped;
+    }
+    // Fallback to 2-hex-digit chunks
+    let mapped2 = '';
+    let hits2 = 0;
+    for (let i = 0; i < padded.length; i += 2) {
+      const code = padded.slice(i, i + 2);
+      const ch = cmap.get(code);
+      if (ch !== undefined) {
+        mapped2 += ch;
+        hits2++;
+      }
+    }
+    if (hits2 > 0) return mapped2;
+  }
+
   return bytes.toString('latin1');
 }
 
-function extractTextFromPdfContentStream(content: string): string {
+function extractTextFromPdfContentStream(content: string, cmap?: Map<string, string>): string {
   const lines: string[] = [];
   let currentLine = '';
   let inTextObject = false;
@@ -121,7 +218,7 @@ function extractTextFromPdfContentStream(content: string): string {
         if (inTextObject) {
           const hex = content.slice(i + 1, end);
           if (/^[0-9a-fA-F\s]+$/.test(hex)) {
-            currentLine += decodePdfHexString(hex);
+            currentLine += decodePdfHexString(hex, cmap);
           }
         }
         i = end + 1;
@@ -202,9 +299,10 @@ function extractTextFromPdfContentStream(content: string): string {
 
 /**
  * Lightweight, zero-dependency PDF text-layer extractor.
- * Decompresses FlateDecode streams via Node's built-in `zlib` and parses PDF text
- * operators (Tj/TJ/Td). Returns `null` for scanned/image-only or encrypted PDFs so
- * the caller escalates seamlessly to Tier 2 multimodal LLM extraction.
+ * Decompresses FlateDecode streams via Node's built-in `zlib`, parses `/ToUnicode`
+ * CMaps (`beginbfchar`/`beginbfrange`), and extracts PDF text operators (`Tj`/`TJ`/`Td`).
+ * Returns `null` for scanned/image-only or encrypted PDFs so the caller escalates
+ * seamlessly to Tier 2 multimodal LLM extraction.
  */
 export function extractTextFromPdfBuffer(buffer: Buffer): {
   text: string | null;
@@ -216,13 +314,13 @@ export function extractTextFromPdfBuffer(buffer: Buffer): {
     return {
       text: null,
       reason: 'encrypted_pdf',
-      stats: { streamCount: 0, textStreamCount: 0, rawChars: 0, lineCount: 0, printableRatio: 0 },
+      stats: { streamCount: 0, textStreamCount: 0, cmapEntries: 0, rawChars: 0, lineCount: 0, printableRatio: 0 },
     };
   }
 
-  const collected: string[] = [];
+  const decompressedTextStreams: string[] = [];
+  const cmap = new Map<string, string>();
   let streamCount = 0;
-  let textStreamCount = 0;
   let pos = 0;
 
   while (pos < buffer.length) {
@@ -270,14 +368,21 @@ export function extractTextFromPdfBuffer(buffer: Buffer): {
       continue;
     }
 
-    if (streamText.includes('BT') && streamText.includes('ET')) {
-      textStreamCount++;
-      const extracted = extractTextFromPdfContentStream(streamText);
-      if (extracted) {
-        collected.push(extracted);
-      }
+    if (streamText.includes('beginbfchar') || streamText.includes('beginbfrange')) {
+      parseToUnicodeCMap(streamText, cmap);
     }
 
+    if (streamText.includes('BT') && streamText.includes('ET')) {
+      decompressedTextStreams.push(streamText);
+    }
+  }
+
+  const collected: string[] = [];
+  for (const streamText of decompressedTextStreams) {
+    const extracted = extractTextFromPdfContentStream(streamText, cmap);
+    if (extracted) {
+      collected.push(extracted);
+    }
     if (collected.join('\n').length >= MAX_EXTRACTED_CHARS) {
       break;
     }
@@ -289,7 +394,8 @@ export function extractTextFromPdfBuffer(buffer: Buffer): {
   const lineCount = combined ? combined.split(/\r?\n/).filter((l) => l.trim()).length : 0;
   const stats: LocalTextExtractionStats = {
     streamCount,
-    textStreamCount,
+    textStreamCount: decompressedTextStreams.length,
+    cmapEntries: cmap.size,
     rawChars: combined.length,
     lineCount,
     printableRatio,

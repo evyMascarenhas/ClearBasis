@@ -320,8 +320,11 @@ function extractValueFromSlice(
     return months !== null ? clampExtractedFieldValue(rule.fieldKey, months, null) : null;
   }
 
+  // Collapse PDF kerning spaces around decimal separators (e.g. "2 250 , 00 $" -> "2 250,00 $")
+  const normalizedNumSlice = slice.replace(/(\d)\s*([.,])\s*(\d{2}\b)/g, '$1$2$3');
+
   // Extract first localized number token (supporting Quebec space thousands like "3 479,26 $")
-  const numTokenMatch = slice.match(
+  const numTokenMatch = normalizedNumSlice.match(
     /(?:CA?\$|\$)?\s*(\d{1,3}(?:[\s\u00A0\u202F]\d{3})+(?:[.,]\d{1,4})?|\d[\d.,]*)\s*(?:\$|CAD|%)?/
   );
   if (!numTokenMatch) return null;
@@ -369,33 +372,65 @@ export function executeTemplate(
     const maxDist = Math.min(300, Math.max(20, rule.maxDistanceChars ?? 120));
     const offset = rule.lineOffset ?? 0;
 
-    let candidateSlice = '';
+    let extracted: number | string | null = null;
+    let matchedSlice = '';
+    let matchedLineOffset = offset;
+
     if (offset === 0) {
       // Align anchor offset on the whitespace-collapsed original line so leading indentation never shifts indices
       const collapsedLine = collapsedLines[chosenIdx];
       const normLine = normLines[chosenIdx];
       const anchorPos = normLine.indexOf(normAnchor);
-      const afterAnchor = collapsedLine.slice(
-        Math.min(collapsedLine.length, anchorPos + normAnchor.length)
-      );
-      // If nothing meaningful remains on the same line, inspect the next non-empty line too
-      const nextLine = collapsedLines[chosenIdx + 1] ?? '';
-      candidateSlice = afterAnchor.replace(/^["'\s:,;\t–—-]+/, '').trim()
-        ? afterAnchor.slice(0, maxDist)
-        : nextLine.slice(0, maxDist);
-    } else {
-      let targetIdx = chosenIdx + offset;
-      while (targetIdx < lines.length && !lines[targetIdx].trim()) {
-        targetIdx++;
+      const afterAnchor = collapsedLine
+        .slice(Math.min(collapsedLine.length, anchorPos + normAnchor.length))
+        .slice(0, maxDist);
+
+      if (afterAnchor.replace(/^["'\s:,;\t–—-]+/, '').trim()) {
+        extracted = extractValueFromSlice(afterAnchor, rule, todayIso);
+        if (extracted !== null) {
+          matchedSlice = afterAnchor;
+          matchedLineOffset = 0;
+        }
       }
-      candidateSlice = (lines[targetIdx] ?? '').slice(0, maxDist);
+
+      // If same-line text after anchor had no extractable value (e.g. "MONTANT TOTAL À PAYER"
+      // followed by the dollar amount on the next 1-3 lines in a PDF column), inspect following non-empty lines
+      if (extracted === null) {
+        let nonEmptySeen = 0;
+        for (let lookIdx = chosenIdx + 1; lookIdx < collapsedLines.length && nonEmptySeen < 3; lookIdx++) {
+          const lineText = collapsedLines[lookIdx];
+          if (!lineText) continue;
+          nonEmptySeen++;
+          const candidateVal = extractValueFromSlice(lineText.slice(0, maxDist), rule, todayIso);
+          if (candidateVal !== null) {
+            extracted = candidateVal;
+            matchedSlice = lineText.slice(0, maxDist);
+            matchedLineOffset = nonEmptySeen;
+            break;
+          }
+        }
+      }
+    } else {
+      let nonEmptySeen = 0;
+      let targetIdx = -1;
+      for (let lookIdx = chosenIdx + 1; lookIdx < collapsedLines.length; lookIdx++) {
+        if (!collapsedLines[lookIdx]) continue;
+        nonEmptySeen++;
+        if (nonEmptySeen === offset) {
+          targetIdx = lookIdx;
+          break;
+        }
+      }
+      if (targetIdx !== -1) {
+        matchedSlice = collapsedLines[targetIdx].slice(0, maxDist);
+        extracted = extractValueFromSlice(matchedSlice, rule, todayIso);
+      }
     }
 
-    const extracted = extractValueFromSlice(candidateSlice, rule, todayIso);
     if (extracted === null) continue;
 
-    const snippet = `${lines[chosenIdx].trim()}${
-      offset > 0 && candidateSlice ? ` -> ${candidateSlice.trim()}` : ''
+    const snippet = `${collapsedLines[chosenIdx]}${
+      matchedLineOffset > 0 && matchedSlice ? ` -> ${matchedSlice.trim()}` : ''
     }`.slice(0, 190);
 
     results.set(rule.fieldKey, {
@@ -474,6 +509,46 @@ export interface TemplateSynthesisResult {
   verifiedRuleCount: number;
   matchAllCount: number;
   unmatchedFieldKeys: string[];
+  /** PII-safe check showing whether each LLM value appeared in Tier 0 text and at which line index */
+  valuePresence: string[];
+}
+
+function findValueLineIndex(
+  lines: readonly string[],
+  fieldKey: ExtractedFieldKey,
+  expected: number | string,
+  todayIso: string
+): number {
+  const valueType = defaultValueTypeForField(fieldKey);
+  const dummyRule: TemplateFieldRule = {
+    fieldKey,
+    anchor: '_',
+    valueType,
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (typeof expected === 'number') {
+      const normalized = line.replace(/(\d)\s*([.,])\s*(\d{2}\b)/g, '$1$2$3');
+      const matches = normalized.matchAll(
+        /(?:CA?\$|\$)?\s*(\d{1,3}(?:[\s\u00A0\u202F]\d{3})+(?:[.,]\d{1,4})?|\d[\d.,]*)/g
+      );
+      for (const m of matches) {
+        const parsed = parseLocalizedNumber(m[1]);
+        if (parsed !== null) {
+          const clamped = clampExtractedFieldValue(fieldKey, parsed, m[1]);
+          if (clamped !== null && valuesMatchGroundTruth(clamped, expected)) {
+            return i;
+          }
+        }
+      }
+    } else {
+      const extracted = extractValueFromSlice(line, dummyRule, todayIso);
+      if (extracted !== null && valuesMatchGroundTruth(extracted, expected)) {
+        return i;
+      }
+    }
+  }
+  return -1;
 }
 
 /**
@@ -482,7 +557,7 @@ export interface TemplateSynthesisResult {
  *   1. Locates the structural heading anchor preceding each extracted value across 3 common PDF layouts:
  *      (a) delimited same-line (`Label: Value`, `Label, Value`, `Label\tValue`, `Label  Value`)
  *      (b) space-separated same-line (`Grand total des taxes 3 479,26 $`)
- *      (c) two-line table layout (label on line `i`, value on line `i + 1`)
+ *      (c) multi-line PDF table layout (label on line `i`, value on line `i + 1..4`)
  *   2. Rejects any anchor containing PII (addresses, postal codes, account numbers).
  *   3. Picks 2-3 generic top-of-document headings as `matchAll` fingerprints.
  *   4. Immediately runs `executeTemplate()` on the exact same text to self-verify
@@ -504,6 +579,7 @@ export function synthesizeAndVerifyTemplateWithDiagnostics(params: {
       verifiedRuleCount: 0,
       matchAllCount: 0,
       unmatchedFieldKeys: [],
+      valuePresence: [],
     };
   }
 
@@ -516,22 +592,37 @@ export function synthesizeAndVerifyTemplateWithDiagnostics(params: {
       verifiedRuleCount: 0,
       matchAllCount: 0,
       unmatchedFieldKeys: llmFields.map((f) => f.fieldKey),
+      valuePresence: [],
     };
   }
 
+  const normLines = lines.map((l) => normalizeForMatching(l));
   const candidateRules: TemplateFieldRule[] = [];
   const unmatchedFieldKeys: string[] = [];
+  const valuePresence: string[] = [];
+
+  const pickOccurrence = (anchor: string, matchedLineIdx: number): 'first' | 'last' => {
+    const normAnchor = normalizeForMatching(anchor);
+    const firstIdx = normLines.findIndex((l) => l.includes(normAnchor));
+    return firstIdx !== -1 && firstIdx < matchedLineIdx ? 'last' : 'first';
+  };
 
   for (const field of llmFields) {
     if (!ALLOWED_EXTRACTION_FIELD_KEYS.has(field.fieldKey)) continue;
     // Skip monthsOwned synthesis since LLM computes elapsed months from an acquisition date
     if (field.fieldKey === 'monthsOwned') continue;
 
+    const valueLineIdx = findValueLineIndex(lines, field.fieldKey, field.value, todayIso);
+    valuePresence.push(
+      valueLineIdx >= 0 ? `${field.fieldKey}:yes@L${valueLineIdx + 1}` : `${field.fieldKey}:no`
+    );
+
     const valueType = defaultValueTypeForField(field.fieldKey);
     let matchedRule: TemplateFieldRule | null = null;
 
     // Pass 1: Same-line delimited (`Label: Value`, `Label, Value`, `Label\tValue`, `Label  Value`)
-    for (const line of lines) {
+    for (let idx = 0; idx < lines.length; idx++) {
+      const line = lines[idx];
       const sepMatch = line.match(/^([^:,\t]{4,70}?)(?:\s*[:,\t]\s*|\s{2,})(.+)$/);
       if (!sepMatch) continue;
 
@@ -543,7 +634,7 @@ export function synthesizeAndVerifyTemplateWithDiagnostics(params: {
         fieldKey: field.fieldKey,
         anchor: rawLabel,
         valueType,
-        occurrence: 'first',
+        occurrence: pickOccurrence(rawLabel, idx),
         maxDistanceChars: 140,
         lineOffset: 0,
       };
@@ -557,7 +648,8 @@ export function synthesizeAndVerifyTemplateWithDiagnostics(params: {
 
     // Pass 2: Same-line space-separated numeric/currency PDF row (e.g. "Grand total des taxes 3 479,26 $")
     if (!matchedRule && valueType !== 'line_text') {
-      for (const line of lines) {
+      for (let idx = 0; idx < lines.length; idx++) {
+        const line = lines[idx];
         const spaceNumMatch = line.match(
           /^([A-Za-zÀ-ÿ][^0-9$%]{3,68}?)\s+((?:CA?\$|\$)?\s*\d[\d\s\u00A0\u202F.,]*(?:\s*(?:\$|CAD|%))?.*)$/
         );
@@ -571,7 +663,7 @@ export function synthesizeAndVerifyTemplateWithDiagnostics(params: {
           fieldKey: field.fieldKey,
           anchor: rawLabel,
           valueType,
-          occurrence: 'first',
+          occurrence: pickOccurrence(rawLabel, idx),
           maxDistanceChars: 140,
           lineOffset: 0,
         };
@@ -584,26 +676,28 @@ export function synthesizeAndVerifyTemplateWithDiagnostics(params: {
       }
     }
 
-    // Pass 3: Two-line PDF table layout (safe structural heading on line i, value on line i + 1)
+    // Pass 3: Multi-line PDF table layout (safe structural heading on line i, value on line i + 1..4)
     if (!matchedRule) {
-      for (let idx = 0; idx + 1 < lines.length; idx++) {
-        const rawLabel = lines[idx].replace(/[:–—-]+$/, '').trim();
-        const nextLine = lines[idx + 1];
-        if (!isSafeStructuralAnchor(rawLabel)) continue;
+      outer: for (const offset of [1, 2, 3, 4] as const) {
+        for (let idx = 0; idx + offset < lines.length; idx++) {
+          const rawLabel = lines[idx].replace(/[:–—-]+$/, '').trim();
+          const targetLine = lines[idx + offset];
+          if (!isSafeStructuralAnchor(rawLabel)) continue;
 
-        const testRule: TemplateFieldRule = {
-          fieldKey: field.fieldKey,
-          anchor: rawLabel,
-          valueType,
-          occurrence: 'first',
-          maxDistanceChars: 160,
-          lineOffset: 1,
-        };
+          const testRule: TemplateFieldRule = {
+            fieldKey: field.fieldKey,
+            anchor: rawLabel,
+            valueType,
+            occurrence: pickOccurrence(rawLabel, idx),
+            maxDistanceChars: 160,
+            lineOffset: offset,
+          };
 
-        const testExtracted = extractValueFromSlice(nextLine, testRule, todayIso);
-        if (testExtracted !== null && valuesMatchGroundTruth(testExtracted, field.value)) {
-          matchedRule = testRule;
-          break;
+          const testExtracted = extractValueFromSlice(targetLine, testRule, todayIso);
+          if (testExtracted !== null && valuesMatchGroundTruth(testExtracted, field.value)) {
+            matchedRule = testRule;
+            break outer;
+          }
         }
       }
     }
@@ -623,6 +717,7 @@ export function synthesizeAndVerifyTemplateWithDiagnostics(params: {
       verifiedRuleCount: 0,
       matchAllCount: 0,
       unmatchedFieldKeys,
+      valuePresence,
     };
   }
 
@@ -649,6 +744,7 @@ export function synthesizeAndVerifyTemplateWithDiagnostics(params: {
       verifiedRuleCount: 0,
       matchAllCount: matchAll.length,
       unmatchedFieldKeys,
+      valuePresence,
     };
   }
 
@@ -692,6 +788,7 @@ export function synthesizeAndVerifyTemplateWithDiagnostics(params: {
       verifiedRuleCount: 0,
       matchAllCount: matchAll.length,
       unmatchedFieldKeys,
+      valuePresence,
     };
   }
 
@@ -706,6 +803,7 @@ export function synthesizeAndVerifyTemplateWithDiagnostics(params: {
     verifiedRuleCount: verifiedRules.length,
     matchAllCount: matchAll.length,
     unmatchedFieldKeys,
+    valuePresence,
   };
 }
 

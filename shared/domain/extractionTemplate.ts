@@ -23,8 +23,8 @@ export interface TemplateFieldRule {
   valueType: TemplateFieldValueType;
   /** Maximum characters after `anchor` to search for the value (default 120, max 300) */
   maxDistanceChars?: number;
-  /** Optional line offset from the anchor line (0 = same line, 1 = next non-empty line) */
-  lineOffset?: 0 | 1 | 2;
+  /** Optional line offset from the anchor line (0 = same line, 1..4 = following non-empty lines) */
+  lineOffset?: 0 | 1 | 2 | 3 | 4;
 }
 
 export interface DocumentExtractionTemplate {
@@ -212,7 +212,11 @@ export function sanitizeIncomingUserTemplates(
           typeof r.maxDistanceChars === 'number' && Number.isFinite(r.maxDistanceChars)
             ? Math.max(20, Math.min(300, Math.round(r.maxDistanceChars)))
             : 120;
-        const lineOffset: 0 | 1 | 2 = r.lineOffset === 1 ? 1 : r.lineOffset === 2 ? 2 : 0;
+        const rawOffset =
+          typeof r.lineOffset === 'number' && Number.isInteger(r.lineOffset)
+            ? Math.max(0, Math.min(4, r.lineOffset))
+            : 0;
+        const lineOffset = rawOffset as 0 | 1 | 2 | 3 | 4;
 
         rules.push({
           fieldKey: r.fieldKey as ExtractedFieldKey,

@@ -772,7 +772,9 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
               localExtract.reason ? ` reason=${localExtract.reason}` : ''
             }${
               stats
-                ? ` streams=${stats.streamCount} textStreams=${stats.textStreamCount} chars=${stats.rawChars} lines=${stats.lineCount} printable=${stats.printableRatio}`
+                ? ` streams=${stats.streamCount} textStreams=${stats.textStreamCount}${
+                    stats.cmapEntries !== undefined ? ` cmap=${stats.cmapEntries}` : ''
+                  } chars=${stats.rawChars} lines=${stats.lineCount} printable=${stats.printableRatio}`
                 : ''
             }`
           );
@@ -1158,6 +1160,10 @@ Return ONLY structured JSON matching the response schema.`;
             });
             diagnostics.push(
               `[Compiler:${candidateDoc.fileName}] outcome=${synthesis.outcome} candidates=${synthesis.candidateRuleCount} verified=${synthesis.verifiedRuleCount} matchAll=${synthesis.matchAllCount}${
+                synthesis.valuePresence.length > 0
+                  ? ` inRawText=[${synthesis.valuePresence.join(',')}]`
+                  : ''
+              }${
                 synthesis.unmatchedFieldKeys.length > 0
                   ? ` unmatchedKeys=[${synthesis.unmatchedFieldKeys.join(',')}]`
                   : ''
