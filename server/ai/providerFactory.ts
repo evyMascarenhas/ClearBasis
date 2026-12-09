@@ -112,11 +112,19 @@ export function formatAiProviderError(
       };
     }
     if (err.code === 'RATE_LIMITED') {
+      if (context === 'market') {
+        return {
+          status: 429,
+          error: isFr
+            ? `Quota ${label} atteint pour la recherche de marché. Vous pouvez saisir un prix de marché manuel ci-dessous, changer de fournisseur dans Configuration ou sélectionner une clé API facturée dans Paramètres > Secrets.`
+            : `${label} market search quota reached. You can enter a manual realistic market price below, switch providers in Configuration, or select a billing-enabled API key in Settings > Secrets.`,
+        };
+      }
       return {
         status: 429,
         error: isFr
-          ? `Limite de requêtes ${label} atteinte. Essayez un autre fournisseur dans Configuration ou réessayez sous peu.`
-          : `${label} rate or quota limit reached. Switch providers in Configuration or try again shortly.`,
+          ? `Limite de requêtes ${label} atteinte. Essayez un autre fournisseur dans Configuration, sélectionnez une clé facturée dans Paramètres > Secrets ou réessayez sous peu.`
+          : `${label} rate or quota limit reached. Switch providers in Configuration, select a billing-enabled API key in Settings > Secrets, or try again shortly.`,
       };
     }
     if (err.code === 'UNAVAILABLE') {

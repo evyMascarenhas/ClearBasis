@@ -170,12 +170,102 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ExtractionTemplate": {
+      "title": "Learned Document Extraction Template",
+      "description": "Reusable zero-token anchor-based extraction template learned from a user's document layout.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the template owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable template name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "description": "Short summary of the document layout.",
+          "maxLength": 300
+        },
+        "source": {
+          "type": "string",
+          "description": "Origin of the saved template.",
+          "enum": ["learned"]
+        },
+        "fileTypes": {
+          "type": "array",
+          "description": "Supported file extensions (1 to 3 entries)."
+        },
+        "matchAll": {
+          "type": "array",
+          "description": "Required anchor strings (1 to 10 entries)."
+        },
+        "matchAny": {
+          "type": "array",
+          "description": "Optional anchor strings (up to 10 entries)."
+        },
+        "minMatchAny": {
+          "type": "number",
+          "description": "Minimum optional anchors required."
+        },
+        "excludeAny": {
+          "type": "array",
+          "description": "Exclusion phrases (up to 10 entries)."
+        },
+        "rules": {
+          "type": "array",
+          "description": "Bounded list (1 to 20) of field anchor extraction rules."
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "Normalized structural fingerprint for deduplication.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "hitCount": {
+          "type": "number",
+          "description": "Number of zero-token matches recorded for this template."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the template was learned."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last template update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "description",
+        "source",
+        "fileTypes",
+        "matchAll",
+        "matchAny",
+        "minMatchAny",
+        "excludeAny",
+        "rules",
+        "fingerprint",
+        "hitCount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
-      "description": "Private user root anchor document (no PII) owning cloud workspaces and parsed document records."
+      "description": "Private user root anchor document (no PII) owning cloud workspaces, parsed document records, and learned extraction templates."
     },
     "/users/{userId}/workspaces/{workspaceId}": {
       "schema": { "$ref": "#/entities/WorkspaceSnapshot" },
@@ -184,6 +274,10 @@
     "/users/{userId}/documents/{docId}": {
       "schema": { "$ref": "#/entities/ParsedDocumentRecord" },
       "description": "User's saved parse-and-discard document extraction summaries."
+    },
+    "/users/{userId}/extractionTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/ExtractionTemplate" },
+      "description": "User's saved zero-token document extraction templates."
     }
   }
 }

@@ -243,7 +243,7 @@ service cloud.firestore {
         data.ownerId == userId &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.description is string && data.description.size() <= 300 &&
-        data.source is string && data.source == 'learned' &&
+        data.source is string && data.source.size() <= 16 && data.source == 'learned' &&
         data.fileTypes is list && data.fileTypes.size() >= 1 && data.fileTypes.size() <= 3 &&
         data.matchAll is list && data.matchAll.size() >= 1 && data.matchAll.size() <= 10 &&
         data.matchAny is list && data.matchAny.size() <= 10 &&
