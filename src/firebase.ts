@@ -15,6 +15,7 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  increment,
   limit,
   query,
   serverTimestamp,
@@ -26,6 +27,11 @@ import {
 } from 'firebase/firestore';
 import defaultFirebaseConfig from '../firebase-applet-config.json';
 import type { ClientFirebaseConfig } from '../shared/domain/config';
+import {
+  computeTemplateFingerprint,
+  sanitizeIncomingUserTemplates,
+  type DocumentExtractionTemplate,
+} from '../shared/domain/extractionTemplate';
 import {
   loadClientRuntimeConfig,
   resolveEffectiveFirebaseConfig,
@@ -582,3 +588,162 @@ export async function deleteParsedDocumentRecord(uid: string, docId: string): Pr
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// --- Learned Document Extraction Templates (Firestore DB Vault) ---
+
+export async function listUserExtractionTemplates(
+  uid: string
+): Promise<DocumentExtractionTemplate[]> {
+  const path = `users/${uid}/extractionTemplates`;
+  try {
+    const q = query(
+      collection(requireFirestore(), 'users', uid, 'extractionTemplates'),
+      where('ownerId', '==', uid),
+      limit(50)
+    );
+    const snapshot = await getDocs(q);
+    const rawItems = snapshot.docs.map((docSnap) => {
+      const data = docSnap.data();
+      return {
+        id: docSnap.id,
+        name: data.name,
+        description: data.description,
+        source: 'learned',
+        fileTypes: data.fileTypes,
+        matchAll: data.matchAll,
+        matchAny: data.matchAny,
+        minMatchAny: data.minMatchAny,
+        excludeAny: data.excludeAny,
+        rules: data.rules,
+        fingerprint: data.fingerprint,
+        hitCount: data.hitCount,
+        createdAtIso: timestampToIso(data.createdAt),
+      };
+    });
+    return sanitizeIncomingUserTemplates(rawItems, 50).sort((a, b) =>
+      (b.createdAtIso ?? '').localeCompare(a.createdAtIso ?? '')
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveUserExtractionTemplate(params: {
+  uid: string;
+  locale: Locale;
+  template: DocumentExtractionTemplate;
+  existingTemplates?: DocumentExtractionTemplate[];
+}): Promise<DocumentExtractionTemplate> {
+  const { uid, locale, template, existingTemplates = [] } = params;
+  await ensureUserAccount(uid, locale);
+
+  const sanitizedList = sanitizeIncomingUserTemplates(
+    [
+      {
+        ...template,
+        id: template.id || generateSafeDocId('tpl'),
+        source: 'learned',
+      },
+    ],
+    1
+  );
+  if (sanitizedList.length === 0) {
+    throw new Error('Invalid extraction template structure.');
+  }
+
+  const clean = sanitizedList[0];
+  const fingerprint = clean.fingerprint || computeTemplateFingerprint(clean.matchAll);
+
+  // Deduplicate by normalized structural fingerprint so re-learning updates in place
+  const existing = existingTemplates.find(
+    (t) => (t.fingerprint || computeTemplateFingerprint(t.matchAll)) === fingerprint
+  );
+
+  const cleanRules = clean.rules.map((r) => ({
+    fieldKey: r.fieldKey,
+    anchor: r.anchor,
+    occurrence: r.occurrence ?? 'first',
+    valueType: r.valueType,
+    maxDistanceChars: r.maxDistanceChars ?? 120,
+    lineOffset: r.lineOffset ?? 0,
+  }));
+
+  const commonPayload = {
+    name: clean.name,
+    description: clean.description,
+    fileTypes: clean.fileTypes,
+    matchAll: clean.matchAll,
+    matchAny: clean.matchAny ?? [],
+    minMatchAny: clean.minMatchAny ?? 0,
+    excludeAny: clean.excludeAny ?? [],
+    rules: cleanRules,
+    fingerprint,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (existing) {
+    const path = `users/${uid}/extractionTemplates/${existing.id}`;
+    try {
+      await updateDoc(doc(requireFirestore(), 'users', uid, 'extractionTemplates', existing.id), commonPayload);
+      return {
+        ...clean,
+        id: existing.id,
+        fingerprint,
+        hitCount: existing.hitCount ?? 0,
+        createdAtIso: existing.createdAtIso ?? new Date().toISOString(),
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  const id = generateSafeDocId('tpl');
+  const path = `users/${uid}/extractionTemplates/${id}`;
+  try {
+    await setDoc(doc(requireFirestore(), 'users', uid, 'extractionTemplates', id), {
+      ownerId: uid,
+      source: 'learned',
+      hitCount: 0,
+      createdAt: serverTimestamp(),
+      ...commonPayload,
+    });
+    return {
+      ...clean,
+      id,
+      fingerprint,
+      hitCount: 0,
+      createdAtIso: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function incrementUserTemplateHitCount(
+  uid: string,
+  templateId: string
+): Promise<void> {
+  const path = `users/${uid}/extractionTemplates/${templateId}`;
+  try {
+    await updateDoc(doc(requireFirestore(), 'users', uid, 'extractionTemplates', templateId), {
+      hitCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    // Non-fatal: hit telemetry should never block document extraction
+    console.warn(`Failed to increment template hitCount at ${path}:`, error);
+  }
+}
+
+export async function deleteUserExtractionTemplate(
+  uid: string,
+  templateId: string
+): Promise<void> {
+  const path = `users/${uid}/extractionTemplates/${templateId}`;
+  try {
+    await deleteDoc(doc(requireFirestore(), 'users', uid, 'extractionTemplates', templateId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

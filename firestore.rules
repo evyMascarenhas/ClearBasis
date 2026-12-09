@@ -218,6 +218,45 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidExtractionTemplate(data, userId) {
+      let allowed = [
+        'ownerId',
+        'name',
+        'description',
+        'source',
+        'fileTypes',
+        'matchAll',
+        'matchAny',
+        'minMatchAny',
+        'excludeAny',
+        'rules',
+        'fingerprint',
+        'hitCount',
+        'createdAt',
+        'updatedAt'
+      ];
+      let k = data.keys();
+      return k.hasAll(allowed) &&
+        k.hasOnly(allowed) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.description is string && data.description.size() <= 300 &&
+        data.source is string && data.source == 'learned' &&
+        data.fileTypes is list && data.fileTypes.size() >= 1 && data.fileTypes.size() <= 3 &&
+        data.matchAll is list && data.matchAll.size() >= 1 && data.matchAll.size() <= 10 &&
+        data.matchAny is list && data.matchAny.size() <= 10 &&
+        data.minMatchAny is number && data.minMatchAny >= 0 && data.minMatchAny <= 10 &&
+        data.excludeAny is list && data.excludeAny.size() <= 10 &&
+        data.rules is list && data.rules.size() >= 1 && data.rules.size() <= 20 &&
+        data.rules[0] is map &&
+        data.fingerprint is string && data.fingerprint.size() >= 1 && data.fingerprint.size() <= 240 &&
+        data.hitCount is number && data.hitCount >= 0 && data.hitCount <= 1000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. User root anchor document (strictly owner-only, no collection listing)
@@ -340,6 +379,60 @@ service cloud.firestore {
         allow delete: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(docId) &&
+          existing().ownerId == request.auth.uid;
+      }
+
+      // 4. Learned Zero-Token Document Extraction Templates
+      match /extractionTemplates/{templateId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(templateId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(templateId) &&
+          isValidExtractionTemplate(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          parentUserExistsAndMatches(userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(templateId) &&
+          isValidExtractionTemplate(incoming(), userId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          parentUserExistsAndMatches(userId) &&
+          (
+            // Action: Increment template hit counter on 0-token match
+            (
+              incoming().hitCount == existing().hitCount + 1 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['hitCount', 'updatedAt'])
+            ) ||
+            // Action: Refresh learned template rules/metadata in place
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'description',
+              'fileTypes',
+              'matchAll',
+              'matchAny',
+              'minMatchAny',
+              'excludeAny',
+              'rules',
+              'fingerprint',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(templateId) &&
           existing().ownerId == request.auth.uid;
       }
     }

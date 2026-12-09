@@ -24,15 +24,20 @@ import type {
   ByokAiSessionConfig,
   ClientRuntimeConfig,
 } from '../shared/domain/config';
+import type { DocumentExtractionTemplate } from '../shared/domain/extractionTemplate';
 import {
   auth,
   deleteParsedDocumentRecord,
+  deleteUserExtractionTemplate,
   deleteWorkspaceSnapshot,
   ensureUserAccount,
+  incrementUserTemplateHitCount,
   listParsedDocuments,
   listSavedWorkspaces,
+  listUserExtractionTemplates,
   markParsedDocumentApplied,
   saveParsedDocumentRecord,
+  saveUserExtractionTemplate,
   saveWorkspaceSnapshot,
   signInWithGoogle,
   signOutUser,
@@ -148,6 +153,9 @@ function ClearBasisApp() {
   const [isLoadingCloud, setIsLoadingCloud] = useState(false);
   const [savedWorkspaces, setSavedWorkspaces] = useState<WorkspaceSnapshotRecord[]>([]);
   const [savedDocuments, setSavedDocuments] = useState<ParsedDocumentRecord[]>([]);
+  const [savedExtractionTemplates, setSavedExtractionTemplates] = useState<
+    DocumentExtractionTemplate[]
+  >([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
   const [activeWorkspaceTitle, setActiveWorkspaceTitle] = useState<string>('');
   const [saveState, setSaveState] = useState<SaveState>('idle');
@@ -195,6 +203,8 @@ function ClearBasisApp() {
   cloudErrorFallbackRef.current = t.documents.cloudErrorFallback;
   const savedWorkspacesRef = useRef(savedWorkspaces);
   savedWorkspacesRef.current = savedWorkspaces;
+  const savedExtractionTemplatesRef = useRef(savedExtractionTemplates);
+  savedExtractionTemplatesRef.current = savedExtractionTemplates;
 
   const metrics = useMemo(() => calculateBreakEvenMetrics(inputs), [inputs]);
   const fmt = (val: number, sign = false) => formatCurrency(val, sign, locale);
@@ -228,6 +238,7 @@ function ClearBasisApp() {
     if (!userUid) {
       setSavedWorkspaces([]);
       setSavedDocuments([]);
+      setSavedExtractionTemplates([]);
       setActiveWorkspaceId(null);
       setActiveWorkspaceTitle('');
       setSaveState('idle');
@@ -242,13 +253,15 @@ function ClearBasisApp() {
     (async () => {
       try {
         await ensureUserAccount(userUid, localeRef.current);
-        const [workspaces, documents] = await Promise.all([
+        const [workspaces, documents, extractionTemplates] = await Promise.all([
           listSavedWorkspaces(userUid),
           listParsedDocuments(userUid),
+          listUserExtractionTemplates(userUid).catch(() => [] as DocumentExtractionTemplate[]),
         ]);
         if (cancelled) return;
         setSavedWorkspaces(workspaces);
         setSavedDocuments(documents);
+        setSavedExtractionTemplates(extractionTemplates);
 
         // If user hasn't edited locally yet and didn't click Save while signed out,
         // restore their most recently saved cloud calculation automatically.
@@ -790,6 +803,58 @@ function ClearBasisApp() {
     }
   };
 
+  const handleSaveExtractionTemplate = async (
+    template: DocumentExtractionTemplate
+  ): Promise<DocumentExtractionTemplate | null> => {
+    if (!user) return null;
+    try {
+      const saved = await saveUserExtractionTemplate({
+        uid: user.uid,
+        locale,
+        template,
+        existingTemplates: savedExtractionTemplatesRef.current,
+      });
+      setSavedExtractionTemplates((prev) => {
+        const next = [saved, ...prev.filter((t) => t.id !== saved.id)];
+        savedExtractionTemplatesRef.current = next;
+        return next;
+      });
+      return saved;
+    } catch {
+      setCloudError(t.documents.cloudErrorFallback);
+      return null;
+    }
+  };
+
+  const handleIncrementTemplateHit = async (templateId: string) => {
+    if (!user) return;
+    setSavedExtractionTemplates((prev) => {
+      const next = prev.map((tpl) =>
+        tpl.id === templateId ? { ...tpl, hitCount: (tpl.hitCount ?? 0) + 1 } : tpl
+      );
+      savedExtractionTemplatesRef.current = next;
+      return next;
+    });
+    await incrementUserTemplateHitCount(user.uid, templateId);
+  };
+
+  const handleDeleteExtractionTemplate = async (templateId: string): Promise<boolean> => {
+    if (!user) return false;
+    setCloudError(null);
+    try {
+      await deleteUserExtractionTemplate(user.uid, templateId);
+      setSavedExtractionTemplates((prev) => {
+        const next = prev.filter((tpl) => tpl.id !== templateId);
+        savedExtractionTemplatesRef.current = next;
+        return next;
+      });
+      return true;
+    } catch {
+      setCloudError(t.documents.cloudErrorFallback);
+      return false;
+    }
+  };
+
   const applyIngestionPatch = (patch: WorkspaceIngestionPatch) => {
     const hasInputChanges =
       Object.keys(patch.inputs).length > 0 ||
@@ -1029,6 +1094,7 @@ function ClearBasisApp() {
             cloudError={cloudError}
             savedWorkspaces={savedWorkspaces}
             savedDocuments={savedDocuments}
+            savedExtractionTemplates={savedExtractionTemplates}
             isLoadingCloud={isLoadingCloud}
             onSignIn={() => handleSignIn(false)}
             onSignOut={handleSignOut}
@@ -1038,6 +1104,9 @@ function ClearBasisApp() {
             onSaveDocumentSummary={handleSaveDocumentSummary}
             onMarkDocumentApplied={handleMarkDocumentApplied}
             onDeleteDocumentRecord={handleDeleteDocumentRecord}
+            onSaveExtractionTemplate={handleSaveExtractionTemplate}
+            onIncrementTemplateHit={handleIncrementTemplateHit}
+            onDeleteExtractionTemplate={handleDeleteExtractionTemplate}
             onApplyExtractedData={handleApplyExtractedData}
             onNavigateView={handleSelectView}
             aiRequestHeaders={aiRequestHeaders}

@@ -12,13 +12,32 @@ import {
 import type { AiDocumentPart } from './server/ai/types';
 import { ServerConfigStore } from './server/config/configStore';
 import { registerConfigRoutes } from './server/configRoutes';
+import { extractLocalTextFromUpload } from './server/extraction/localTextExtractor';
+import {
+  executeTemplate,
+  matchBestTemplate,
+  sanitizeUserTemplatesForExecution,
+  synthesizeAndVerifyTemplate,
+} from './server/extraction/templateEngine';
+import {
+  BUILTIN_EXTRACTION_TEMPLATES,
+  ExtractionTemplateStore,
+} from './server/extraction/templateStore';
 import {
   createRateLimiter,
   enforceSameOrigin,
   securityHeadersMiddleware,
 } from './server/middleware/security';
+import { registerTemplateRoutes } from './server/templateRoutes';
 import { registerYnabRoutes } from './server/ynabRoutes';
+import type {
+  DocumentExtractionTemplate,
+  ExtractionPipelineSummary,
+  FileExtractionAudit,
+  LearnedTemplateSummary,
+} from './shared/domain/extractionTemplate';
 import { ALLOWED_IMPROVEMENT_CATEGORIES } from './shared/domain/improvementClassifier';
+import type { ExtractedFieldKey } from './src/types/calculator';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -176,6 +195,7 @@ function setCachedMarketComps(key: string, payload: Record<string, unknown>): vo
 async function createApp() {
   const app = express();
   const configStore = new ServerConfigStore({ port: PORT });
+  const templateStore = new ExtractionTemplateStore();
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -184,8 +204,9 @@ async function createApp() {
   app.use('/api', enforceSameOrigin(PORT, isProd));
   app.use(express.json({ limit: '100kb' }));
 
-  // --- Runtime Configuration & Connection Testing Routes ---
+  // --- Runtime Configuration, Connection Testing & Extraction Template Routes ---
   registerConfigRoutes(app, configStore);
+  registerTemplateRoutes(app, templateStore, configStore);
 
   const marketCompsLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
@@ -621,10 +642,84 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
           return;
         }
 
-        const aiProvider = resolveAiProviderForRequest(req, configStore);
+        const forceAi = req.body?.forceAi === 'true';
+        const learnTemplates = req.body?.learnTemplates !== 'false';
+        const todayIso = new Date().toISOString().slice(0, 10);
+
+        const confidenceRank: Record<'High' | 'Medium' | 'Low', number> = {
+          High: 3,
+          Medium: 2,
+          Low: 1,
+        };
+
+        const dedupedFields = new Map<
+          string,
+          {
+            fieldKey: string;
+            value: number | string;
+            sourceFile: string;
+            evidence: string;
+            confidence: 'High' | 'Medium' | 'Low';
+          }
+        >();
+
+        const mergeExtractedField = (candidate: {
+          fieldKey: string;
+          value: number | string;
+          sourceFile: string;
+          evidence: string;
+          confidence: 'High' | 'Medium' | 'Low';
+        }) => {
+          const existingField = dedupedFields.get(candidate.fieldKey);
+          if (
+            candidate.fieldKey === 'buyerClosingDollar' &&
+            existingField &&
+            typeof existingField.value === 'number' &&
+            typeof candidate.value === 'number' &&
+            existingField.sourceFile !== candidate.sourceFile
+          ) {
+            dedupedFields.set(candidate.fieldKey, {
+              ...existingField,
+              value: Math.min(100_000_000, existingField.value + candidate.value),
+              sourceFile: `${existingField.sourceFile}, ${candidate.sourceFile}`.slice(0, 180),
+              evidence: `${existingField.evidence}; ${candidate.evidence}`.slice(0, 240),
+            });
+          } else if (
+            !existingField ||
+            confidenceRank[candidate.confidence] > confidenceRank[existingField.confidence]
+          ) {
+            dedupedFields.set(candidate.fieldKey, candidate);
+          }
+        };
 
         const sanitizedFileNames: string[] = [];
         const docParts: AiDocumentPart[] = [];
+        const fileAudits: FileExtractionAudit[] = [];
+        const llmTextCandidates: Array<{
+          fileName: string;
+          fileKind: 'pdf' | 'csv' | 'txt';
+          rawText: string;
+        }> = [];
+
+        // When signed in, the client sends its private Firestore-backed learned templates so
+        // the Express BFF stays stateless & strictly multi-tenant isolated. Signed-out sessions
+        // fall back to the local ExtractionTemplateStore (.clearbasis.templates.json).
+        const hasClientDbTemplates = typeof req.body?.userTemplates === 'string';
+        let clientDbTemplates: DocumentExtractionTemplate[] = [];
+        if (hasClientDbTemplates) {
+          try {
+            const parsedUserTemplates: unknown = JSON.parse(String(req.body.userTemplates));
+            clientDbTemplates = sanitizeUserTemplatesForExecution(parsedUserTemplates);
+          } catch {
+            clientDbTemplates = [];
+          }
+        }
+        const templateStorage: 'firestore' | 'local' = hasClientDbTemplates ? 'firestore' : 'local';
+        const activeTemplates = forceAi
+          ? []
+          : hasClientDbTemplates
+          ? [...clientDbTemplates, ...BUILTIN_EXTRACTION_TEMPLATES]
+          : templateStore.listAll();
 
         for (const file of files) {
           const cleanName = sanitizeFilename(file.originalname);
@@ -639,6 +734,50 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
           }
 
           sanitizedFileNames.push(cleanName);
+
+          // --- Tier 0 & Tier 1: Local text extraction + Deterministic Template Runner (0 AI tokens) ---
+          const localExtract = extractLocalTextFromUpload(file.buffer, verified.mimeType);
+          if (!forceAi && localExtract.text && localExtract.fileKind !== 'image') {
+            const matchedTemplate = matchBestTemplate(
+              localExtract.text,
+              localExtract.fileKind,
+              activeTemplates
+            );
+            if (matchedTemplate) {
+              const templateFields = executeTemplate(
+                localExtract.text,
+                cleanName,
+                matchedTemplate,
+                todayIso
+              );
+              if (templateFields.length > 0) {
+                if (!hasClientDbTemplates || matchedTemplate.source === 'builtin') {
+                  templateStore.recordHit(matchedTemplate.id);
+                }
+                for (const tf of templateFields) {
+                  mergeExtractedField(tf);
+                }
+                fileAudits.push({
+                  fileName: cleanName,
+                  method: 'template',
+                  templateId: matchedTemplate.id,
+                  templateName: matchedTemplate.name,
+                  extractedCount: templateFields.length,
+                  tokensSaved: true,
+                });
+                continue; // Skips Tier 2 LLM completely for this file!
+              }
+            }
+          }
+
+          // Track selectable text for post-LLM self-verifying template synthesis
+          if (localExtract.text && localExtract.fileKind !== 'image') {
+            llmTextCandidates.push({
+              fileName: cleanName,
+              fileKind: localExtract.fileKind,
+              rawText: localExtract.text,
+            });
+          }
 
           if (verified.kind === 'binary') {
             docParts.push({
@@ -658,7 +797,36 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
           }
         }
 
-        const todayIso = new Date().toISOString().slice(0, 10);
+        // Fast-path: Every uploaded file matched a deterministic local template — 0 AI tokens spent!
+        if (docParts.length === 0) {
+          const templateNames = Array.from(
+            new Set(fileAudits.map((a) => a.templateName).filter(Boolean))
+          ).join(', ');
+          const summary = isFr
+            ? `Extraction locale instantanée (0 jeton IA) via modèle enregistré (${templateNames}). Documents supprimés de la mémoire.`
+            : `Instant local extraction (0 AI tokens used) via saved template (${templateNames}). Raw files discarded from memory.`;
+
+          const extractionSummary: ExtractionPipelineSummary = {
+            method: 'template',
+            files: fileAudits,
+            learnedTemplates: [],
+            templateStorage,
+          };
+
+          res.json({
+            summary,
+            fileNames: sanitizedFileNames,
+            extractedFields: Array.from(dedupedFields.values()).slice(0, 25),
+            extractedImprovements: [],
+            warnings: [],
+            parsedAt: new Date().toISOString(),
+            extractionSummary,
+          });
+          return;
+        }
+
+        // --- Tier 2: Multimodal LLM fallback for unmatched files / scans / forceAi ---
+        const aiProvider = resolveAiProviderForRequest(req, configStore);
         const languageNote = isFr
           ? 'Write "summary", "warnings", "evidence", and improvement "name" fields in natural Canadian French (français canadien). Keep enum values ("fieldKey", "category", "confidence") strictly in English.'
           : 'Write "summary", "warnings", "evidence", and improvement "name" fields in Canadian English.';
@@ -817,22 +985,10 @@ Return ONLY structured JSON matching the response schema.`;
           return;
         }
 
-        const confidenceRank: Record<'High' | 'Medium' | 'Low', number> = {
-          High: 3,
-          Medium: 2,
-          Low: 1,
-        };
-
         const rawFields = Array.isArray(parsed.extractedFields) ? parsed.extractedFields : [];
-        const dedupedFields = new Map<
+        const llmFieldsByFile = new Map<
           string,
-          {
-            fieldKey: string;
-            value: number | string;
-            sourceFile: string;
-            evidence: string;
-            confidence: 'High' | 'Medium' | 'Low';
-          }
+          Array<{ fieldKey: ExtractedFieldKey; value: number | string }>
         >();
 
         for (const item of rawFields) {
@@ -860,39 +1016,77 @@ Return ONLY structured JSON matching the response schema.`;
           if (value === null) continue;
 
           const confidence = normalizeExtractionConfidence(rec.confidence);
+          const sourceFile = sanitizeFilename(
+            typeof rec.sourceFile === 'string' && rec.sourceFile.trim()
+              ? rec.sourceFile
+              : docParts[0]?.fileName ?? sanitizedFileNames[0]
+          );
           const candidate = {
             fieldKey,
             value,
-            sourceFile: sanitizeFilename(
-              typeof rec.sourceFile === 'string' && rec.sourceFile.trim()
-                ? rec.sourceFile
-                : sanitizedFileNames[0]
-            ),
+            sourceFile,
             evidence:
               typeof rec.evidence === 'string' ? rec.evidence.trim().slice(0, 240) : '',
             confidence,
           };
 
-          const existingField = dedupedFields.get(fieldKey);
-          if (
-            fieldKey === 'buyerClosingDollar' &&
-            existingField &&
-            typeof existingField.value === 'number' &&
-            typeof candidate.value === 'number' &&
-            existingField.sourceFile !== candidate.sourceFile
-          ) {
-            // Sum distinct buyer closing invoices across different uploaded documents
-            dedupedFields.set(fieldKey, {
-              ...existingField,
-              value: Math.min(100_000_000, existingField.value + candidate.value),
-              sourceFile: `${existingField.sourceFile}, ${candidate.sourceFile}`.slice(0, 180),
-              evidence: `${existingField.evidence}; ${candidate.evidence}`.slice(0, 240),
+          mergeExtractedField(candidate);
+
+          const perFile = llmFieldsByFile.get(sourceFile) ?? [];
+          perFile.push({ fieldKey: fieldKey as ExtractedFieldKey, value });
+          llmFieldsByFile.set(sourceFile, perFile);
+        }
+
+        // Record LLM audit entries & run Self-Verifying Template Compiler for digital documents
+        const learnedTemplates: LearnedTemplateSummary[] = [];
+        for (const part of docParts) {
+          const perFileFields = llmFieldsByFile.get(part.fileName) ?? [];
+          fileAudits.push({
+            fileName: part.fileName,
+            method: 'llm',
+            extractedCount: perFileFields.length,
+            tokensSaved: false,
+          });
+        }
+
+        const compiledTemplates: DocumentExtractionTemplate[] = [];
+
+        if (learnTemplates && llmTextCandidates.length > 0) {
+          for (const candidateDoc of llmTextCandidates) {
+            const perFileFields =
+              llmFieldsByFile.get(candidateDoc.fileName) ??
+              (docParts.length === 1
+                ? Array.from(llmFieldsByFile.values()).flat()
+                : []);
+            if (perFileFields.length === 0) continue;
+
+            const compiled = synthesizeAndVerifyTemplate({
+              rawText: candidateDoc.rawText,
+              fileName: candidateDoc.fileName,
+              fileKind: candidateDoc.fileKind,
+              llmFields: perFileFields,
+              todayIso,
             });
-          } else if (
-            !existingField ||
-            confidenceRank[candidate.confidence] > confidenceRank[existingField.confidence]
-          ) {
-            dedupedFields.set(fieldKey, candidate);
+            if (compiled) {
+              if (hasClientDbTemplates) {
+                // Signed-in DB mode: hand verified template back to client for owner-only Firestore persistence
+                compiledTemplates.push(compiled);
+                learnedTemplates.push({
+                  id: compiled.id,
+                  name: compiled.name,
+                  fieldCount: compiled.rules.length,
+                });
+              } else {
+                // Signed-out fallback: persist to local server JSON store
+                const saved = templateStore.saveLearnedTemplate(compiled);
+                compiledTemplates.push(saved);
+                learnedTemplates.push({
+                  id: saved.id,
+                  name: saved.name,
+                  fieldCount: saved.rules.length,
+                });
+              }
+            }
           }
         }
 
@@ -940,6 +1134,17 @@ Return ONLY structured JSON matching the response schema.`;
             ? 'Documents analysés en mémoire et supprimés immédiatement après extraction.'
             : 'Documents analyzed in memory and discarded immediately after extraction.';
 
+        const usedAnyTemplate = fileAudits.some((a) => a.method === 'template');
+        const extractionSummary: ExtractionPipelineSummary = {
+          method: usedAnyTemplate ? 'hybrid' : 'llm',
+          provider: aiResult.provider,
+          model: aiResult.model,
+          files: fileAudits,
+          learnedTemplates,
+          ...(compiledTemplates.length > 0 ? { compiledTemplates } : {}),
+          templateStorage,
+        };
+
         res.json({
           summary,
           fileNames: sanitizedFileNames,
@@ -947,6 +1152,7 @@ Return ONLY structured JSON matching the response schema.`;
           extractedImprovements,
           warnings,
           parsedAt: new Date().toISOString(),
+          extractionSummary,
         });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Unexpected server error';

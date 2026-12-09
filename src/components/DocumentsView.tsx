@@ -6,6 +6,8 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   FileSpreadsheet,
   FileText,
@@ -14,14 +16,18 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  RefreshCw,
   Save,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import { useLocale } from '../i18n/LocaleContext';
 import { interpolate } from '../i18n/translations';
+import type { DocumentExtractionTemplate } from '../../shared/domain/extractionTemplate';
 import {
   ActiveView,
   BreakEvenMetrics,
@@ -47,6 +53,7 @@ interface DocumentsViewProps {
   cloudError: string | null;
   savedWorkspaces: WorkspaceSnapshotRecord[];
   savedDocuments: ParsedDocumentRecord[];
+  savedExtractionTemplates: DocumentExtractionTemplate[];
   isLoadingCloud: boolean;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -65,6 +72,11 @@ interface DocumentsViewProps {
     appliedImprovementCount: number
   ) => Promise<void>;
   onDeleteDocumentRecord: (docId: string) => Promise<void>;
+  onSaveExtractionTemplate: (
+    template: DocumentExtractionTemplate
+  ) => Promise<DocumentExtractionTemplate | null>;
+  onIncrementTemplateHit: (templateId: string) => Promise<void>;
+  onDeleteExtractionTemplate: (templateId: string) => Promise<boolean>;
   onApplyExtractedData: (
     fields: ExtractedFieldItem[],
     improvements: ExtractedImprovementItem[]
@@ -117,6 +129,7 @@ export function DocumentsView({
   cloudError,
   savedWorkspaces,
   savedDocuments,
+  savedExtractionTemplates,
   isLoadingCloud,
   onSignIn,
   onSignOut,
@@ -126,11 +139,15 @@ export function DocumentsView({
   onSaveDocumentSummary,
   onMarkDocumentApplied,
   onDeleteDocumentRecord,
+  onSaveExtractionTemplate,
+  onIncrementTemplateHit,
+  onDeleteExtractionTemplate,
   onApplyExtractedData,
   onNavigateView,
   aiRequestHeaders,
 }: DocumentsViewProps) {
   const { locale, t } = useLocale();
+  const isFr = locale === 'fr';
   const fmt = (val: number, sign = false) => formatCurrency(val, sign, locale);
   const fmtPct = (val: number, dec = 2) => formatPercent(val, dec, false, locale);
 
@@ -140,6 +157,24 @@ export function DocumentsView({
   const [isParsing, setIsParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [autoSaveCloud, setAutoSaveCloud] = useState(true);
+
+  // Tiered local template extraction controls & saved patterns
+  const [forceAi, setForceAi] = useState(false);
+  const [learnTemplates, setLearnTemplates] = useState(true);
+  const [serverTemplates, setServerTemplates] = useState<DocumentExtractionTemplate[]>([]);
+  const [showTemplatesPanel, setShowTemplatesPanel] = useState(false);
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
+  const [deletingTemplateId, setDeletingTemplateId] = useState<string | null>(null);
+  const [templateError, setTemplateError] = useState<string | null>(null);
+
+  // When signed in, show user's private Firestore DB learned templates + built-ins.
+  // When signed out, show local server store fallback + built-ins.
+  const displayedTemplates: DocumentExtractionTemplate[] = user
+    ? [
+        ...savedExtractionTemplates,
+        ...serverTemplates.filter((tpl) => tpl.source === 'builtin'),
+      ]
+    : serverTemplates;
 
   // Active Review-and-Apply preview state
   const [parseResult, setParseResult] = useState<DocumentParseResult | null>(null);
@@ -159,6 +194,65 @@ export function DocumentsView({
   const [workspaceTitle, setWorkspaceTitle] = useState('');
   const [isSavingWorkspace, setIsSavingWorkspace] = useState(false);
   const [workspaceSavedMsg, setWorkspaceSavedMsg] = useState(false);
+
+  const loadTemplates = async () => {
+    setLoadingTemplates(true);
+    setTemplateError(null);
+    try {
+      const response = await fetch('/api/extraction-templates');
+      if (!response.ok) return;
+      const data = (await response.json()) as { templates?: DocumentExtractionTemplate[] };
+      if (Array.isArray(data.templates)) {
+        setServerTemplates(data.templates);
+      }
+    } catch {
+      // Non-fatal: template list is informational
+    } finally {
+      setLoadingTemplates(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadTemplates();
+  }, []);
+
+  const handleDeleteTemplate = async (id: string) => {
+    setDeletingTemplateId(id);
+    setTemplateError(null);
+    try {
+      if (user) {
+        const deleted = await onDeleteExtractionTemplate(id);
+        if (!deleted) {
+          setTemplateError(
+            isFr
+              ? 'Impossible de supprimer ce modèle dans Firestore.'
+              : 'Unable to delete this template from Firestore.'
+          );
+        }
+        return;
+      }
+
+      const response = await fetch(
+        `/api/extraction-templates/${encodeURIComponent(id)}?locale=${encodeURIComponent(locale)}`,
+        { method: 'DELETE' }
+      );
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) {
+        setTemplateError(
+          data.error ||
+            (isFr ? 'Impossible de supprimer ce modèle.' : 'Unable to delete this template.')
+        );
+        return;
+      }
+      setServerTemplates((prev) => prev.filter((tpl) => tpl.id !== id));
+    } catch {
+      setTemplateError(
+        isFr ? 'Erreur réseau lors de la suppression.' : 'Network error while deleting template.'
+      );
+    } finally {
+      setDeletingTemplateId(null);
+    }
+  };
 
   useEffect(() => {
     if (!workspaceTitle && propertyProfile.address.trim()) {
@@ -275,6 +369,11 @@ export function DocumentsView({
     try {
       const formData = new FormData();
       formData.append('locale', locale);
+      formData.append('forceAi', String(forceAi));
+      formData.append('learnTemplates', String(learnTemplates));
+      if (user) {
+        formData.append('userTemplates', JSON.stringify(savedExtractionTemplates));
+      }
       for (const file of stagedFiles) {
         formData.append('files', file);
       }
@@ -302,6 +401,7 @@ export function DocumentsView({
           : [],
         warnings: Array.isArray(payload.warnings) ? payload.warnings : [],
         parsedAt: payload.parsedAt ?? new Date().toISOString(),
+        extractionSummary: payload.extractionSummary,
       };
 
       // Clear raw File references from browser state right after parsing (parse-and-discard)
@@ -317,6 +417,35 @@ export function DocumentsView({
       }
 
       hydratePreview(result, savedId);
+
+      // Persist newly compiled templates & hit telemetry to Firestore DB when signed in
+      if (user && result.extractionSummary) {
+        const compiled = result.extractionSummary.compiledTemplates ?? [];
+        for (const tpl of compiled) {
+          await onSaveExtractionTemplate(tpl);
+        }
+
+        const userTemplateIds = new Set(savedExtractionTemplates.map((t) => t.id));
+        let hitBuiltin = false;
+        for (const audit of result.extractionSummary.files) {
+          if (audit.method === 'template' && audit.templateId) {
+            if (userTemplateIds.has(audit.templateId)) {
+              void onIncrementTemplateHit(audit.templateId);
+            } else {
+              hitBuiltin = true;
+            }
+          }
+        }
+        if (hitBuiltin) {
+          void loadTemplates();
+        }
+      } else if (
+        result.extractionSummary?.method === 'template' ||
+        result.extractionSummary?.method === 'hybrid' ||
+        (result.extractionSummary?.learnedTemplates.length ?? 0) > 0
+      ) {
+        void loadTemplates();
+      }
     } catch (err: unknown) {
       setParseError(err instanceof Error ? err.message : t.documents.parseFailedError);
     } finally {
@@ -569,17 +698,47 @@ export function DocumentsView({
                   ))}
                 </ul>
 
-                {user && (
+                <div className="space-y-2 pt-1">
                   <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
                     <input
                       type="checkbox"
-                      checked={autoSaveCloud}
-                      onChange={(e) => setAutoSaveCloud(e.target.checked)}
+                      checked={learnTemplates}
+                      onChange={(e) => setLearnTemplates(e.target.checked)}
                       className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
                     />
-                    <span>{t.documents.autoSaveToggle}</span>
+                    <span>
+                      {isFr
+                        ? 'Apprendre les modèles réutilisables (0 jeton IA sur les fichiers similaires)'
+                        : 'Auto-learn reusable patterns (0 AI tokens on repeat uploads)'}
+                    </span>
                   </label>
-                )}
+
+                  <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={forceAi}
+                      onChange={(e) => setForceAi(e.target.checked)}
+                      className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                    />
+                    <span>
+                      {isFr
+                        ? "Forcer l'extraction par IA (ignorer les modèles locaux enregistrés)"
+                        : 'Force AI extraction (bypass saved local templates)'}
+                    </span>
+                  </label>
+
+                  {user && (
+                    <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={autoSaveCloud}
+                        onChange={(e) => setAutoSaveCloud(e.target.checked)}
+                        className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                      />
+                      <span>{t.documents.autoSaveToggle}</span>
+                    </label>
+                  )}
+                </div>
 
                 <div className="flex items-center justify-end pt-1">
                   <button
@@ -656,24 +815,111 @@ export function DocumentsView({
                 </div>
               </div>
 
-              {/* Extracted Summary & File Names */}
-              <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-4 space-y-2">
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  {t.documents.summaryLabel}
+              {/* Extracted Summary, Method Badge & File Names */}
+              <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    {t.documents.summaryLabel}
+                  </div>
+                  {parseResult.extractionSummary && (
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                        parseResult.extractionSummary.method === 'template'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : parseResult.extractionSummary.method === 'hybrid'
+                          ? 'bg-teal-50 text-teal-800 border-teal-200'
+                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {parseResult.extractionSummary.method === 'llm' ? (
+                        <Sparkles className="w-3 h-3" aria-hidden="true" />
+                      ) : (
+                        <Zap className="w-3 h-3" aria-hidden="true" />
+                      )}
+                      {parseResult.extractionSummary.method === 'template'
+                        ? isFr
+                          ? 'Modèle local · 0 jeton IA'
+                          : 'Local Template · 0 AI tokens'
+                        : parseResult.extractionSummary.method === 'hybrid'
+                        ? (() => {
+                            const localCount = parseResult.extractionSummary.files.filter(
+                              (f) => f.method === 'template'
+                            ).length;
+                            const totalCount = parseResult.extractionSummary.files.length;
+                            return isFr
+                              ? `Hybride · ${localCount}/${totalCount} par modèle`
+                              : `Hybrid · ${localCount}/${totalCount} via template`;
+                          })()
+                        : isFr
+                        ? `Extraction IA${
+                            parseResult.extractionSummary.provider
+                              ? ` · ${parseResult.extractionSummary.provider}`
+                              : ''
+                          }`
+                        : `AI Extraction${
+                            parseResult.extractionSummary.provider
+                              ? ` · ${parseResult.extractionSummary.provider}`
+                              : ''
+                          }`}
+                    </span>
+                  )}
                 </div>
+
                 <p className="text-sm text-slate-800 leading-relaxed">{parseResult.summary}</p>
+
                 {parseResult.fileNames.length > 0 && (
                   <div className="flex flex-wrap gap-2 pt-1 text-xs text-slate-500">
-                    {parseResult.fileNames.map((fn, i) => (
-                      <span
-                        key={`${fn}-${i}`}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 bg-white border border-slate-200 rounded text-slate-600"
-                      >
-                        {fn}
-                      </span>
-                    ))}
+                    {parseResult.fileNames.map((fn, i) => {
+                      const audit = parseResult.extractionSummary?.files.find(
+                        (f) => f.fileName === fn
+                      );
+                      return (
+                        <span
+                          key={`${fn}-${i}`}
+                          title={
+                            audit?.templateName
+                              ? `${isFr ? 'Modèle' : 'Template'}: ${audit.templateName}`
+                              : undefined
+                          }
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-white border border-slate-200 rounded text-slate-600"
+                        >
+                          <span>{fn}</span>
+                          {audit && (
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.25 rounded ${
+                                audit.method === 'template'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {audit.method === 'template'
+                                ? isFr
+                                  ? '0 jeton'
+                                  : '0 tokens'
+                                : 'AI'}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
+
+                {parseResult.extractionSummary &&
+                  parseResult.extractionSummary.learnedTemplates.length > 0 && (
+                    <div className="flex items-start gap-2 pt-2 border-t border-slate-200/70 text-xs text-emerald-800">
+                      <Zap className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        {isFr
+                          ? `Nouveau modèle appris et vérifié : ${parseResult.extractionSummary.learnedTemplates
+                              .map((lt) => `${lt.name} (${lt.fieldCount} champs)`)
+                              .join(', ')}. Les prochains fichiers de ce format consommeront 0 jeton IA.`
+                          : `Learned & verified reusable pattern: ${parseResult.extractionSummary.learnedTemplates
+                              .map((lt) => `${lt.name} (${lt.fieldCount} fields)`)
+                              .join(', ')}. Future matching uploads will use 0 AI tokens.`}
+                      </span>
+                    </div>
+                  )}
               </div>
 
               {/* Warnings */}
@@ -908,6 +1154,166 @@ export function DocumentsView({
               </div>
             </section>
           )}
+
+          {/* Collapsible Saved Extraction Patterns (Tier 1 Local Templates) */}
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowTemplatesPanel((prev) => !prev)}
+              aria-expanded={showTemplatesPanel}
+              className="w-full flex items-center justify-between gap-3 px-6 py-4 text-left hover:bg-slate-50/80 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Zap className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm font-bold text-slate-900">
+                      {isFr ? 'Modèles d’extraction locaux (0 jeton)' : 'Saved Extraction Patterns (0 tokens)'}
+                    </h2>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700">
+                      {displayedTemplates.length}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                        user
+                          ? 'bg-teal-50 text-teal-800 border-teal-200'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      <Cloud className="w-2.5 h-2.5" aria-hidden="true" />
+                      {user
+                        ? isFr
+                          ? 'Base Firestore'
+                          : 'Firestore DB'
+                        : isFr
+                        ? 'Stockage local'
+                        : 'Local fallback'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">
+                    {user
+                      ? isFr
+                        ? 'Vos modèles appris sont enregistrés dans votre base Firestore privée.'
+                        : 'Your learned patterns are saved in your private Firestore database.'
+                      : isFr
+                      ? 'Formats intégrés et locaux. Connectez-vous pour synchroniser dans Firestore.'
+                      : 'Built-in and local patterns. Sign in to persist learned patterns to Firestore DB.'}
+                  </p>
+                </div>
+              </div>
+              {showTemplatesPanel ? (
+                <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+              )}
+            </button>
+
+            {showTemplatesPanel && (
+              <div className="border-t border-slate-100 px-6 py-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-slate-500">
+                    {isFr
+                      ? `${displayedTemplates.filter((tpl) => tpl.source === 'learned').length} appris · ${
+                          displayedTemplates.filter((tpl) => tpl.source === 'builtin').length
+                        } intégrés`
+                      : `${displayedTemplates.filter((tpl) => tpl.source === 'learned').length} learned · ${
+                          displayedTemplates.filter((tpl) => tpl.source === 'builtin').length
+                        } built-in`}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loadingTemplates}
+                    onClick={() => void loadTemplates()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 ${loadingTemplates ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    {isFr ? 'Actualiser' : 'Refresh'}
+                  </button>
+                </div>
+
+                {templateError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{templateError}</span>
+                  </div>
+                )}
+
+                {displayedTemplates.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-2">
+                    {isFr
+                      ? 'Aucun modèle disponible pour le moment.'
+                      : 'No extraction patterns available yet.'}
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+                    {displayedTemplates.map((tpl) => (
+                      <li
+                        key={tpl.id}
+                        className="flex items-start justify-between gap-3 px-3.5 py-3 bg-white text-xs"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900 truncate">{tpl.name}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide ${
+                                tpl.source === 'learned'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-slate-100 text-slate-600 border border-slate-200'
+                              }`}
+                            >
+                              {tpl.source === 'learned'
+                                ? isFr
+                                  ? 'Appris'
+                                  : 'Learned'
+                                : isFr
+                                ? 'Intégré'
+                                : 'Built-in'}
+                            </span>
+                            <span className="text-[10px] font-mono uppercase text-slate-400">
+                              {tpl.fileTypes.join('/')}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 leading-snug">{tpl.description}</p>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 font-mono">
+                            <span>
+                              {tpl.rules.length} {isFr ? 'règles' : 'rules'}
+                            </span>
+                            <span>·</span>
+                            <span className="text-emerald-700">
+                              {tpl.hitCount ?? 0}{' '}
+                              {isFr ? 'utilisations (jetons économisés)' : 'hits · tokens saved'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {tpl.source === 'learned' && (
+                          <button
+                            type="button"
+                            disabled={deletingTemplateId === tpl.id}
+                            onClick={() => void handleDeleteTemplate(tpl.id)}
+                            aria-label={isFr ? 'Supprimer ce modèle' : 'Delete learned template'}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer disabled:opacity-40 shrink-0"
+                          >
+                            {deletingTemplateId === tpl.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </section>
         </div>
 
         {/* Right Column: Private Cloud Storage Vault (Workspaces + Saved Extractions) */}

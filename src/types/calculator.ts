@@ -281,6 +281,7 @@ export interface DocumentParseResult {
   extractedImprovements: ExtractedImprovementItem[];
   warnings: string[];
   parsedAt: string;
+  extractionSummary?: import('../../shared/domain/extractionTemplate').ExtractionPipelineSummary;
 }
 
 export interface ParsedDocumentRecord {
