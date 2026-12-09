@@ -36,12 +36,18 @@ import {
   ExtractedFieldItem,
   ExtractedFieldKey,
   ExtractedImprovementItem,
+  FieldApplyMode,
   ImprovementCategory,
   ParsedDocumentRecord,
   PropertyProfile,
   WorkspaceSnapshotRecord,
 } from '../types/calculator';
-import { formatCurrency, formatPercent } from '../utils/calculations';
+import {
+  formatCurrency,
+  formatPercent,
+  isAdditiveFieldKey,
+  resolveDocumentFieldValues,
+} from '../utils/calculations';
 
 interface DocumentsViewProps {
   inputs: CalculatorInputs;
@@ -179,7 +185,8 @@ export function DocumentsView({
   // Active Review-and-Apply preview state
   const [parseResult, setParseResult] = useState<DocumentParseResult | null>(null);
   const [activeCloudDocId, setActiveCloudDocId] = useState<string | null>(null);
-  const [selectedFieldKeys, setSelectedFieldKeys] = useState<Set<ExtractedFieldKey>>(new Set());
+  const [selectedFieldIndices, setSelectedFieldIndices] = useState<Set<number>>(new Set());
+  const [fieldApplyModes, setFieldApplyModes] = useState<Record<number, FieldApplyMode>>({});
   const [selectedImprovementIds, setSelectedImprovementIds] = useState<Set<string>>(new Set());
   const [improvementCategoryOverrides, setImprovementCategoryOverrides] = useState<
     Record<string, ImprovementCategory>
@@ -350,7 +357,24 @@ export function DocumentsView({
   const hydratePreview = (result: DocumentParseResult, cloudDocId: string | null) => {
     setParseResult(result);
     setActiveCloudDocId(cloudDocId);
-    setSelectedFieldKeys(new Set(result.extractedFields.map((f) => f.fieldKey)));
+    setSelectedFieldIndices(new Set(result.extractedFields.map((_, idx) => idx)));
+
+    // Default the first row of an additive field to 'replace' and subsequent rows
+    // for the same field in the same batch (e.g., municipal + school tax) to 'add'.
+    const seenAdditive = new Set<ExtractedFieldKey>();
+    const initialModes: Record<number, FieldApplyMode> = {};
+    result.extractedFields.forEach((field, idx) => {
+      if (isAdditiveFieldKey(field.fieldKey)) {
+        if (field.applyMode === 'add' || seenAdditive.has(field.fieldKey)) {
+          initialModes[idx] = 'add';
+        } else {
+          initialModes[idx] = 'replace';
+        }
+        seenAdditive.add(field.fieldKey);
+      }
+    });
+    setFieldApplyModes(initialModes);
+
     setSelectedImprovementIds(new Set(result.extractedImprovements.map((i) => i.id)));
     const catMap: Record<string, ImprovementCategory> = {};
     for (const imp of result.extractedImprovements) {
@@ -453,13 +477,17 @@ export function DocumentsView({
     }
   };
 
-  const toggleField = (key: ExtractedFieldKey) => {
-    setSelectedFieldKeys((prev) => {
+  const toggleField = (index: number) => {
+    setSelectedFieldIndices((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
       return next;
     });
+  };
+
+  const setFieldApplyMode = (index: number, mode: FieldApplyMode) => {
+    setFieldApplyModes((prev) => ({ ...prev, [index]: mode }));
   };
 
   const toggleImprovement = (id: string) => {
@@ -471,14 +499,29 @@ export function DocumentsView({
     });
   };
 
-  const totalSelectedCount = selectedFieldKeys.size + selectedImprovementIds.size;
+  const totalSelectedCount = selectedFieldIndices.size + selectedImprovementIds.size;
+
+  const currentAdditiveValues: Partial<Record<ExtractedFieldKey, number>> = {
+    annualPropertyTax: metrics.annualPropertyTax,
+    buyerClosingDollar: metrics.buyerClosingDollar,
+    annualInsurance: inputs.annualInsurance,
+    monthlyCondoFees: inputs.monthlyCondoFees,
+    fixedSellingCosts: inputs.fixedSellingCosts,
+  };
 
   const handleApplySelected = async () => {
     if (!parseResult || totalSelectedCount === 0) return;
 
-    const chosenFields = parseResult.extractedFields.filter((f) =>
-      selectedFieldKeys.has(f.fieldKey)
-    );
+    const chosenFields = parseResult.extractedFields
+      .map((field, idx) => ({ field, idx }))
+      .filter(({ idx }) => selectedFieldIndices.has(idx))
+      .map(({ field, idx }) => ({
+        ...field,
+        applyMode: isAdditiveFieldKey(field.fieldKey)
+          ? fieldApplyModes[idx] ?? 'replace'
+          : 'replace',
+      }));
+
     const chosenImprovements = parseResult.extractedImprovements
       .filter((imp) => selectedImprovementIds.has(imp.id))
       .map((imp) => ({
@@ -949,8 +992,8 @@ export function DocumentsView({
                       <button
                         type="button"
                         onClick={() =>
-                          setSelectedFieldKeys(
-                            new Set(parseResult.extractedFields.map((f) => f.fieldKey))
+                          setSelectedFieldIndices(
+                            new Set(parseResult.extractedFields.map((_, idx) => idx))
                           )
                         }
                         className="text-teal-700 hover:text-teal-900 font-medium cursor-pointer"
@@ -959,7 +1002,7 @@ export function DocumentsView({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setSelectedFieldKeys(new Set())}
+                        onClick={() => setSelectedFieldIndices(new Set())}
                         className="text-slate-500 hover:text-slate-800 cursor-pointer"
                       >
                         {t.documents.deselectAll}
@@ -983,19 +1026,44 @@ export function DocumentsView({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {parseResult.extractedFields.map((field) => {
-                          const checked = selectedFieldKeys.has(field.fieldKey);
+                        {parseResult.extractedFields.map((field, idx) => {
+                          const checked = selectedFieldIndices.has(idx);
+                          const additive = isAdditiveFieldKey(field.fieldKey);
+                          const mode: FieldApplyMode = additive
+                            ? fieldApplyModes[idx] ?? 'replace'
+                            : 'replace';
+
+                          // Live running total preview when adding this row
+                          let runningTotalPreview: number | null = null;
+                          if (checked && additive && mode === 'add') {
+                            const selectedUpToHere = parseResult.extractedFields
+                              .slice(0, idx + 1)
+                              .map((f, i) => ({ f, i }))
+                              .filter(({ i }) => selectedFieldIndices.has(i))
+                              .map(({ f, i }) => ({
+                                ...f,
+                                applyMode: isAdditiveFieldKey(f.fieldKey)
+                                  ? fieldApplyModes[i] ?? 'replace'
+                                  : 'replace',
+                              }));
+                            const resolvedMap = resolveDocumentFieldValues(
+                              selectedUpToHere,
+                              currentAdditiveValues
+                            );
+                            runningTotalPreview = resolvedMap.get(field.fieldKey) ?? null;
+                          }
+
                           return (
                             <tr
-                              key={field.fieldKey}
+                              key={`${field.fieldKey}-${field.sourceFile}-${idx}`}
                               className={checked ? 'bg-teal-50/25' : 'bg-white opacity-70'}
                             >
                               <td className="py-3 px-3 align-top">
                                 <input
                                   type="checkbox"
                                   checked={checked}
-                                  onChange={() => toggleField(field.fieldKey)}
-                                  aria-label={t.documents.fieldLabels[field.fieldKey]}
+                                  onChange={() => toggleField(idx)}
+                                  aria-label={`${t.documents.fieldLabels[field.fieldKey]} (${field.sourceFile})`}
                                   className="rounded border-slate-300 text-teal-700 focus:ring-teal-700 mt-0.5 cursor-pointer"
                                 />
                               </td>
@@ -1012,8 +1080,46 @@ export function DocumentsView({
                               <td className="py-3 px-3 align-top font-mono text-slate-500 tabular-nums whitespace-nowrap">
                                 {formatCurrentFieldValue(field.fieldKey)}
                               </td>
-                              <td className="py-3 px-3 align-top font-mono font-semibold text-teal-800 tabular-nums whitespace-nowrap">
-                                {formatExtractedFieldValue(field)}
+                              <td className="py-3 px-3 align-top whitespace-nowrap">
+                                <div
+                                  className={`font-mono font-semibold tabular-nums ${
+                                    mode === 'add' ? 'text-emerald-700' : 'text-teal-800'
+                                  }`}
+                                >
+                                  {mode === 'add' ? '+' : ''}
+                                  {formatExtractedFieldValue(field)}
+                                </div>
+                                {additive && (
+                                  <div className="mt-1.5 inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[10px] font-medium">
+                                    <button
+                                      type="button"
+                                      onClick={() => setFieldApplyMode(idx, 'replace')}
+                                      className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                                        mode === 'replace'
+                                          ? 'bg-white text-slate-900 shadow-xs'
+                                          : 'text-slate-500 hover:text-slate-800'
+                                      }`}
+                                    >
+                                      {isFr ? 'Remplacer' : 'Replace'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setFieldApplyMode(idx, 'add')}
+                                      className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                                        mode === 'add'
+                                          ? 'bg-emerald-600 text-white shadow-xs'
+                                          : 'text-slate-500 hover:text-slate-800'
+                                      }`}
+                                    >
+                                      {isFr ? '+ Ajouter' : '+ Add'}
+                                    </button>
+                                  </div>
+                                )}
+                                {runningTotalPreview !== null && (
+                                  <div className="text-[10px] font-mono text-emerald-700 mt-1 tabular-nums">
+                                    → {fmt(runningTotalPreview)}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3 px-3 align-top whitespace-nowrap">
                                 <span className={confidenceBadgeStyle(field.confidence)}>

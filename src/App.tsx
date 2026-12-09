@@ -878,7 +878,15 @@ function ClearBasisApp() {
     fields: ExtractedFieldItem[],
     improvements: ExtractedImprovementItem[]
   ) => {
-    applyIngestionPatch(adaptDocumentExtraction(fields, improvements));
+    applyIngestionPatch(
+      adaptDocumentExtraction(fields, improvements, {
+        annualPropertyTax: metrics.annualPropertyTax,
+        buyerClosingDollar: metrics.buyerClosingDollar,
+        annualInsurance: inputs.annualInsurance,
+        monthlyCondoFees: inputs.monthlyCondoFees,
+        fixedSellingCosts: inputs.fixedSellingCosts,
+      })
+    );
   };
 
   const handleApplyYnabData = (params: {

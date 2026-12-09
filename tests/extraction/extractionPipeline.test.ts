@@ -434,4 +434,23 @@ test('Tier 2 fieldKey normalizer: maps camelCase, snake_case, and LLM shorthand 
   assert.equal(normalizeExtractedFieldKey('unknown_field_xyz'), null);
 });
 
+test('Tier 1: extracts Quebec School Tax Bill (Taxes scolaires) at 0 tokens', () => {
+  const schoolTaxText = [
+    'CENTRE DE SERVICES SCOLAIRE DE LA CAPITALE',
+    'COMPTE DE TAXE SCOLAIRE 2025-2026',
+    "Adresse de l'immeuble : 245, avenue des Érables, Québec, QC",
+    'Total à payer : 420,50 $',
+  ].join('\n');
+
+  const matched = matchBestTemplate(schoolTaxText, 'pdf', BUILTIN_EXTRACTION_TEMPLATES);
+  assert.ok(matched);
+  assert.equal(matched.id, 'builtin-qc-school-tax-v1');
+
+  const fields = executeTemplate(schoolTaxText, 'taxe_scolaire_2025.pdf', matched);
+  const byKey = new Map(fields.map((f) => [f.fieldKey, f.value]));
+  assert.equal(byKey.get('annualPropertyTax'), 421);
+  assert.equal(byKey.get('propertyAddress'), '245, avenue des Érables, Québec, QC');
+});
+
+
 

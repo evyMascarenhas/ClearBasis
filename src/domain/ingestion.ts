@@ -1,6 +1,7 @@
 import type {
   CalculatorInputs,
   ExtractedFieldItem,
+  ExtractedFieldKey,
   ExtractedImprovementItem,
   ImprovementItem,
   PropertyProfile,
@@ -10,6 +11,61 @@ import type {
 import { MAX_LOAN_TERM_YEARS, MAX_SIMULATION_MONTHS } from './mortgage.ts';
 
 export const MAX_IMPROVEMENTS = 40;
+
+/**
+ * Dollar-cost buckets where users may legitimately combine multiple documents
+ * (e.g., municipal + school tax bills, or notary + welcome tax closing bills)
+ * instead of replacing the existing value.
+ */
+export const ADDITIVE_EXTRACTION_FIELD_KEYS: ReadonlySet<ExtractedFieldKey> = new Set([
+  'annualPropertyTax',
+  'buyerClosingDollar',
+  'annualInsurance',
+  'monthlyCondoFees',
+  'fixedSellingCosts',
+]);
+
+export function isAdditiveFieldKey(key: ExtractedFieldKey): boolean {
+  return ADDITIVE_EXTRACTION_FIELD_KEYS.has(key);
+}
+
+const ADDITIVE_FIELD_CAPS: Partial<Record<ExtractedFieldKey, number>> = {
+  annualPropertyTax: 1_000_000,
+  annualInsurance: 1_000_000,
+  monthlyCondoFees: 100_000,
+  buyerClosingDollar: 100_000_000,
+  fixedSellingCosts: 10_000_000,
+};
+
+/**
+ * Computes the final resolved numeric value for each selected field row in order,
+ * respecting per-row `applyMode` ('replace' | 'add') against current calculator values.
+ * Used both for applying patches and for live preview totals in the Review UI.
+ */
+export function resolveDocumentFieldValues(
+  fields: readonly ExtractedFieldItem[],
+  currentValues: Partial<Record<ExtractedFieldKey, number>> = {}
+): Map<ExtractedFieldKey, number> {
+  const resolved = new Map<ExtractedFieldKey, number>();
+
+  for (const field of fields) {
+    if (field.fieldKey === 'propertyAddress') continue;
+    const num = Number(field.value);
+    if (!Number.isFinite(num) || num < 0) continue;
+
+    if (isAdditiveFieldKey(field.fieldKey) && field.applyMode === 'add') {
+      const base = resolved.has(field.fieldKey)
+        ? resolved.get(field.fieldKey)!
+        : Math.max(0, Number(currentValues[field.fieldKey] ?? 0));
+      const cap = ADDITIVE_FIELD_CAPS[field.fieldKey] ?? 100_000_000;
+      resolved.set(field.fieldKey, Math.min(cap, Math.round(base + num)));
+    } else {
+      resolved.set(field.fieldKey, num);
+    }
+  }
+
+  return resolved;
+}
 
 /**
  * Canonical internal patch representing external data imported into the ClearBasis
@@ -27,11 +83,12 @@ export interface WorkspaceIngestionPatch {
 
 /**
  * Adapter: Translates AI-extracted document fields & upgrade receipts into a canonical
- * WorkspaceIngestionPatch.
+ * WorkspaceIngestionPatch, supporting per-row Replace vs. Add on additive cost fields.
  */
 export function adaptDocumentExtraction(
   fields: ExtractedFieldItem[],
-  improvements: ExtractedImprovementItem[]
+  improvements: ExtractedImprovementItem[],
+  currentValues: Partial<Record<ExtractedFieldKey, number>> = {}
 ): WorkspaceIngestionPatch {
   const inputPatch: Partial<CalculatorInputs> = {};
   const profilePatch: Partial<PropertyProfile> = {};
@@ -41,13 +98,13 @@ export function adaptDocumentExtraction(
       if (typeof field.value === 'string' && field.value.trim()) {
         profilePatch.address = field.value.trim();
       }
-      continue;
     }
+  }
 
-    const num = Number(field.value);
-    if (!Number.isFinite(num) || num < 0) continue;
+  const resolvedNumbers = resolveDocumentFieldValues(fields, currentValues);
 
-    switch (field.fieldKey) {
+  for (const [fieldKey, num] of resolvedNumbers.entries()) {
+    switch (fieldKey) {
       case 'purchasePrice':
         inputPatch.purchasePrice = num;
         break;

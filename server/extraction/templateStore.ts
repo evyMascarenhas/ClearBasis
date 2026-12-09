@@ -84,6 +84,45 @@ export const BUILTIN_EXTRACTION_TEMPLATES: readonly DocumentExtractionTemplate[]
     ],
   },
   {
+    id: 'builtin-qc-school-tax-v1',
+    name: 'Quebec School Tax Bill (Taxes scolaires)',
+    description:
+      'Extracts annual school tax total and subject civic address from Quebec school board / centre de services scolaire bills.',
+    source: 'builtin',
+    fileTypes: ['pdf', 'txt'],
+    matchAll: ['taxe scolaire'],
+    matchAny: [
+      'centre de services scolaire',
+      'commission scolaire',
+      'montant total',
+      'total a payer',
+      'solde a payer',
+    ],
+    minMatchAny: 1,
+    rules: [
+      {
+        fieldKey: 'annualPropertyTax',
+        anchor: 'Total a payer',
+        occurrence: 'last',
+        valueType: 'currency',
+        maxDistanceChars: 100,
+      },
+      {
+        fieldKey: 'annualPropertyTax',
+        anchor: 'Montant total',
+        occurrence: 'last',
+        valueType: 'currency',
+        maxDistanceChars: 100,
+      },
+      {
+        fieldKey: 'propertyAddress',
+        anchor: "Adresse de l'immeuble",
+        valueType: 'line_text',
+        maxDistanceChars: 160,
+      },
+    ],
+  },
+  {
     id: 'builtin-ca-mortgage-statement-v1',
     name: 'Canadian Mortgage Statement (EN/FR)',
     description:

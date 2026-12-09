@@ -196,4 +196,63 @@ describe('External data ingestion adapters & shared classifier', () => {
       assert.equal(classifyImprovementCategory('Miscellaneous Home Supplies'), 'other');
     });
   });
+
+  describe('Per-row Replace vs. Add mode for additive cost fields', () => {
+    it('adds to current calculator tax when uploading a second tax bill with applyMode="add"', () => {
+      const patch = adaptDocumentExtraction(
+        [
+          {
+            fieldKey: 'annualPropertyTax',
+            value: 420,
+            sourceFile: 'taxes_scolaires.pdf',
+            evidence: 'Total à payer: 420,00 $',
+            confidence: 'High',
+            applyMode: 'add',
+          },
+        ],
+        [],
+        { annualPropertyTax: 3479 }
+      );
+
+      assert.equal(patch.inputs.propertyTaxMode, 'dollar');
+      assert.equal(patch.inputs.propertyTaxValue, 3899);
+    });
+
+    it('supports same-batch Replace (municipal) + Add (school) while ignoring Add on non-additive fields', () => {
+      const patch = adaptDocumentExtraction(
+        [
+          {
+            fieldKey: 'annualPropertyTax',
+            value: 3479,
+            sourceFile: 'taxes_municipales.pdf',
+            evidence: 'Grand total des taxes: 3 479,26 $',
+            confidence: 'High',
+            applyMode: 'replace',
+          },
+          {
+            fieldKey: 'annualPropertyTax',
+            value: 420,
+            sourceFile: 'taxes_scolaires.pdf',
+            evidence: 'Total à payer: 420,00 $',
+            confidence: 'High',
+            applyMode: 'add',
+          },
+          {
+            fieldKey: 'purchasePrice',
+            value: 600000,
+            sourceFile: 'sale.pdf',
+            evidence: 'Prix: 600 000 $',
+            confidence: 'High',
+            applyMode: 'add', // non-additive -> must still replace
+          },
+        ],
+        [],
+        { annualPropertyTax: 7150, purchasePrice: 500000 }
+      );
+
+      assert.equal(patch.inputs.propertyTaxValue, 3899);
+      assert.equal(patch.inputs.purchasePrice, 600000);
+    });
+  });
 });
+

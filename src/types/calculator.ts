@@ -255,6 +255,7 @@ export type ExtractedFieldKey =
   | 'sqft';
 
 export type ExtractionConfidence = 'High' | 'Medium' | 'Low';
+export type FieldApplyMode = 'replace' | 'add';
 
 export interface ExtractedFieldItem {
   fieldKey: ExtractedFieldKey;
@@ -262,6 +263,7 @@ export interface ExtractedFieldItem {
   sourceFile: string;
   evidence: string;
   confidence: ExtractionConfidence;
+  applyMode?: FieldApplyMode;
 }
 
 export interface ExtractedImprovementItem {

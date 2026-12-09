@@ -664,6 +664,14 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
           }
         >();
 
+        const ADDITIVE_FIELDS_PER_FILE = new Set([
+          'annualPropertyTax',
+          'buyerClosingDollar',
+          'annualInsurance',
+          'monthlyCondoFees',
+          'fixedSellingCosts',
+        ]);
+
         const mergeExtractedField = (candidate: {
           fieldKey: string;
           value: number | string;
@@ -671,25 +679,17 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
           evidence: string;
           confidence: 'High' | 'Medium' | 'Low';
         }) => {
-          const existingField = dedupedFields.get(candidate.fieldKey);
+          // Keep one row per sourceFile for additive cost buckets so the Review UI
+          // lets the user explicitly choose Replace vs. Add (or uncheck duplicate bills).
+          const dedupeKey = ADDITIVE_FIELDS_PER_FILE.has(candidate.fieldKey)
+            ? `${candidate.fieldKey}::${candidate.sourceFile.toLowerCase()}`
+            : candidate.fieldKey;
+          const existingField = dedupedFields.get(dedupeKey);
           if (
-            candidate.fieldKey === 'buyerClosingDollar' &&
-            existingField &&
-            typeof existingField.value === 'number' &&
-            typeof candidate.value === 'number' &&
-            existingField.sourceFile !== candidate.sourceFile
-          ) {
-            dedupedFields.set(candidate.fieldKey, {
-              ...existingField,
-              value: Math.min(100_000_000, existingField.value + candidate.value),
-              sourceFile: `${existingField.sourceFile}, ${candidate.sourceFile}`.slice(0, 180),
-              evidence: `${existingField.evidence}; ${candidate.evidence}`.slice(0, 240),
-            });
-          } else if (
             !existingField ||
             confidenceRank[candidate.confidence] > confidenceRank[existingField.confidence]
           ) {
-            dedupedFields.set(candidate.fieldKey, candidate);
+            dedupedFields.set(dedupeKey, candidate);
           }
         };
 
@@ -846,8 +846,8 @@ Carefully inspect EVERY page of EVERY uploaded document in English or French. Su
 
 Extraction rules — extract ALL fields clearly supported by evidence in ANY uploaded file (do NOT require a mortgage statement to extract tax, notary, address, or ownership-date fields):
 1. propertyAddress: Extract the subject property's civic address ('Adresse de l'immeuble', 'Désignation de l'immeuble', 'Property Address'). Combine street, city, province, and postal code across files when available (e.g., "123, rue Principale, Québec, QC G1A 1A1"). NEVER use the notary office address, city hall address, or a previous owner's separate mailing address.
-2. buyerClosingDollar: Extract and sum documented buyer acquisition/closing costs in CAD — including Quebec notary/legal invoices for purchase & mortgage ('Honoraires pour services professionnels rendus – Prêt / Achat', using the tax-included 'MONTANT TOTAL' with TPS/TVQ or GST/HST), land transfer / welcome tax ('Droits de mutation'), title insurance, and inspection invoices.
-3. annualPropertyTax: Extract total annual municipal + school property taxes in CAD ('Total taxes foncières annuelles', 'Grand total des taxes', 'Taxes scolaires'). If the batch includes BOTH a base annual municipal tax statement AND a full-year (365-day) supplementary tax bill resulting from an assessment revision ('Avis de modification du rôle d'évaluation'), add the base annual tax + the full-year supplementary adjustment to represent the ongoing annual tax burden (and show the exact addition in 'evidence'). Do NOT add a prorated partial-year supplementary bill on top of a full-year supplementary bill for the same assessment increase.
+2. buyerClosingDollar: Extract documented buyer acquisition/closing costs in CAD — including Quebec notary/legal invoices for purchase & mortgage ('Honoraires pour services professionnels rendus – Prêt / Achat', using the tax-included 'MONTANT TOTAL' with TPS/TVQ or GST/HST), land transfer / welcome tax ('Droits de mutation'), title insurance, and inspection invoices. When multiple uploaded files contain distinct closing bills, emit ONE separate extractedFields entry per sourceFile so the user can review and choose Replace vs. Add per bill.
+3. annualPropertyTax: Extract annual municipal or school property taxes in CAD ('Total taxes foncières annuelles', 'Grand total des taxes', 'Taxes scolaires', or full-year supplementary tax bills from an assessment revision / 'Avis de modification du rôle d'évaluation'). When multiple uploaded files contain distinct tax bills (e.g., municipal tax bill + school tax bill, or base bill + full-year supplementary bill), emit ONE separate extractedFields entry per sourceFile with its exact sourceFile and label in 'evidence' so the user can choose Replace vs. Add per row. Skip prorated partial-year duplicate bills and note them in 'warnings'.
 4. monthsOwned: If an explicit purchase/closing date, notary signing date for 'Prêt / Achat', or new-owner tax start date (e.g., 'Période d'imposition : du 2025-02-14') is shown, compute whole months elapsed from that acquisition date to ${todayIso} and cite the exact date in 'evidence'.
 5. purchasePrice: Extract ONLY from an actual purchase/sale price ('Prix d'achat', 'Prix de vente', 'Purchase Price'). NEVER confuse municipal assessed value ('Valeur inscrite au rôle d'évaluation', 'Valeur imposable', 'Valeur uniformisée') with purchasePrice.
 6. Mortgage fields: downPaymentDollar, interestRate (nominal annual % like 4.89), loanTermYears (amortization years like 25), remainingBalance.
