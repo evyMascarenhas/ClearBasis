@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
+import { createRateLimiter, getCanonicalAppOrigin } from './middleware/security';
 
 const YNAB_OAUTH_AUTHORIZE_URL = 'https://app.ynab.com/oauth/authorize';
 const YNAB_OAUTH_TOKEN_URL = 'https://app.ynab.com/oauth/token';
@@ -98,11 +99,22 @@ interface PendingHandoffEntry {
 }
 
 // Local replay/revocation guards & short-lived OAuth handoffs (for COOP-severed popups)
+const MAX_GUARD_ENTRIES = 10_000;
 const usedStateNonces = new Map<string, number>();
 const revokedSessionHashes = new Map<string, number>();
 const pendingHandoffs = new Map<string, PendingHandoffEntry>();
 
 const HANDOFF_TTL_MS = 3 * 60 * 1000; // 3 minutes
+const SESSION_TOKEN_AAD = Buffer.from('clearbasis:ynab-session:v1', 'utf8');
+let warnedMissingSessionSecret = false;
+
+function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
+  if (map.size >= MAX_GUARD_ENTRIES && !map.has(key)) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, value);
+}
 
 function pruneLocalGuards(): void {
   const now = Date.now();
@@ -132,13 +144,32 @@ function getYnabRedirectUri(port: number): string {
   return `http://localhost:${port}/auth/ynab/callback`;
 }
 
-// Derive deterministic 256-bit keys from YNAB_CLIENT_SECRET so signed OAuth state and
-// AES-256-GCM sealed sessions survive Cloud Run container restarts & multi-instance routing.
+/**
+ * Prefer a dedicated SESSION_SECRET for local token encryption/signing so rotating
+ * third-party OAuth credentials does not invalidate active sessions or couple key domains.
+ * Falls back to clientSecret when SESSION_SECRET is unset for backwards compatibility.
+ */
+function resolveSigningSecret(clientSecret: string): string {
+  const dedicated = process.env.SESSION_SECRET?.trim();
+  if (dedicated && dedicated.length >= 32) {
+    return dedicated;
+  }
+  if (!warnedMissingSessionSecret && process.env.NODE_ENV === 'production') {
+    warnedMissingSessionSecret = true;
+    console.warn(
+      'SESSION_SECRET is not set (or <32 chars); falling back to YNAB_CLIENT_SECRET for HKDF derivation.'
+    );
+  }
+  return clientSecret;
+}
+
+// Derive domain-separated 256-bit keys via HKDF-SHA256 so signed OAuth state and
+// AES-256-GCM sealed sessions are cryptographically isolated and survive restarts.
 function deriveKey(purpose: string, clientSecret: string): Buffer {
-  return crypto
-    .createHash('sha256')
-    .update(`clearbasis:${purpose}:${clientSecret}`)
-    .digest();
+  const ikm = resolveSigningSecret(clientSecret);
+  return Buffer.from(
+    crypto.hkdfSync('sha256', ikm, 'clearbasis-key-salt-v1', `clearbasis:${purpose}`, 32)
+  );
 }
 
 function createSignedOAuthState(
@@ -251,7 +282,7 @@ function verifySignedOAuthState(
     if (usedStateNonces.has(nonce)) {
       return { valid: false, reason: 'replayed_state' };
     }
-    usedStateNonces.set(nonce, Date.now());
+    setBounded(usedStateNonces, nonce, Date.now());
     return { valid: true, locale, nonce };
   } catch {
     return { valid: false, reason: 'bad_payload' };
@@ -262,6 +293,7 @@ function sealSessionToken(payload: YnabSessionPayload, clientSecret: string): st
   const key = deriveKey('ynab-session-gcm', clientSecret);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(SESSION_TOKEN_AAD);
   const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
   const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const tag = cipher.getAuthTag();
@@ -289,6 +321,7 @@ function unsealSessionToken(token: string, clientSecret: string): YnabSessionPay
     if (iv.length !== 12 || tag.length !== 16 || ciphertext.length === 0) return null;
 
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAAD(SESSION_TOKEN_AAD);
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     const parsed = JSON.parse(decrypted.toString('utf8')) as Partial<YnabSessionPayload>;
@@ -324,12 +357,26 @@ function extractBearerToken(req: Request): string | null {
   return token.startsWith('v1.') && token.length <= 4096 ? token : null;
 }
 
-function renderOAuthPopupHtml(
+function serializeForInlineScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\//g, '\\u002f')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function sendOAuthPopupResponse(
+  res: Response,
+  statusCode: number,
   payload: Record<string, unknown>,
   heading: string,
-  subtitle: string
-): string {
-  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  subtitle: string,
+  targetOrigin: string
+): void {
+  const nonce = crypto.randomBytes(16).toString('base64');
+  const safeJson = serializeForInlineScript(payload);
+  const safeOrigin = serializeForInlineScript(targetOrigin);
   const escapeHtml = (s: string) =>
     s
       .replace(/&/g, '&amp;')
@@ -338,13 +385,21 @@ function renderOAuthPopupHtml(
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
 
-  return `<!DOCTYPE html>
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader(
+    'Content-Security-Policy',
+    `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'`
+  );
+
+  const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ClearBasis — YNAB</title>
-  <style>
+  <style nonce="${nonce}">
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: #f8fafc;
@@ -373,9 +428,10 @@ function renderOAuthPopupHtml(
     <h1>${escapeHtml(heading)}</h1>
     <p>${escapeHtml(subtitle)}</p>
   </div>
-  <script>
+  <script nonce="${nonce}">
     (function () {
       var message = ${safeJson};
+      var targetOrigin = ${safeOrigin};
       try {
         if (typeof BroadcastChannel !== 'undefined') {
           var ch = new BroadcastChannel('clearbasis_ynab_oauth');
@@ -385,7 +441,7 @@ function renderOAuthPopupHtml(
       } catch (e) {}
       try {
         if (window.opener && !window.opener.closed) {
-          window.opener.postMessage(message, '*');
+          window.opener.postMessage(message, targetOrigin);
         }
       } catch (e) {}
       try {
@@ -395,6 +451,8 @@ function renderOAuthPopupHtml(
   </script>
 </body>
 </html>`;
+
+  res.status(statusCode).type('html').send(html);
 }
 
 function guessImprovementCategory(name: string): string {
@@ -583,8 +641,29 @@ function computeWindowMonths(sinceDate: string, untilDate: string): number {
 }
 
 export function registerYnabRoutes(app: Express, port: number): void {
+  const ynabApiLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 60,
+    messageEn: 'Too many YNAB sync requests. Please wait a few minutes and try again.',
+    messageFr: 'Trop de requêtes YNAB. Veuillez patienter quelques minutes.',
+  });
+
+  const ynabPollLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 240,
+    messageEn: 'Too many authorization status checks. Please retry in a moment.',
+    messageFr: 'Trop de vérifications d’autorisation. Veuillez réessayer sous peu.',
+  });
+
+  const ynabCallbackLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 25,
+    messageEn: 'Too many OAuth callback attempts. Please wait a few minutes.',
+    messageFr: 'Trop de tentatives de connexion OAuth. Veuillez patienter quelques minutes.',
+  });
+
   // 1. Connection & OAuth configuration status
-  app.get('/api/ynab/status', (req, res) => {
+  app.get('/api/ynab/status', ynabApiLimiter, (req, res) => {
     const { clientId, clientSecret } = getYnabCredentials();
     const configured = clientId.length > 0 && clientSecret.length > 0;
     const token = extractBearerToken(req);
@@ -599,7 +678,7 @@ export function registerYnabRoutes(app: Express, port: number): void {
   });
 
   // 2. Construct YNAB OAuth 2.0 Authorization URL (read-only scope + stateless HMAC state)
-  app.get('/api/ynab/auth/url', (req, res) => {
+  app.get('/api/ynab/auth/url', ynabApiLimiter, (req, res) => {
     const isFr = req.query.locale === 'fr';
     const { clientId, clientSecret } = getYnabCredentials();
 
@@ -630,7 +709,7 @@ export function registerYnabRoutes(app: Express, port: number): void {
   });
 
   // 2b. Poll endpoint for COOP-severed OAuth popups (one-time handoff keyed by signed pollToken)
-  app.get('/api/ynab/auth/poll', (req, res) => {
+  app.get('/api/ynab/auth/poll', ynabPollLimiter, (req, res) => {
     pruneLocalGuards();
     const { clientSecret } = getYnabCredentials();
     const pollToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
@@ -664,6 +743,7 @@ export function registerYnabRoutes(app: Express, port: number): void {
   // 3. OAuth Callback Handler (registers both trailing and non-trailing slash)
   const handleCallback = async (req: Request, res: Response) => {
     pruneLocalGuards();
+    const targetOrigin = getCanonicalAppOrigin(port);
     const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
     const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
     const oauthError = typeof req.query.error === 'string' ? req.query.error.trim() : '';
@@ -671,12 +751,13 @@ export function registerYnabRoutes(app: Express, port: number): void {
     const { clientId, clientSecret } = getYnabCredentials();
     if (!clientId || !clientSecret) {
       const msg = 'YNAB OAuth credentials are missing on the server.';
-      res.status(503).send(
-        renderOAuthPopupHtml(
-          { type: 'YNAB_OAUTH_ERROR', error: msg },
-          'Configuration Required',
-          msg
-        )
+      sendOAuthPopupResponse(
+        res,
+        503,
+        { type: 'YNAB_OAUTH_ERROR', error: msg },
+        'Configuration Required',
+        msg,
+        targetOrigin
       );
       return;
     }
@@ -687,7 +768,7 @@ export function registerYnabRoutes(app: Express, port: number): void {
 
     const recordHandoffError = (errorText: string) => {
       if (validNonce) {
-        pendingHandoffs.set(validNonce, {
+        setBounded(pendingHandoffs, validNonce, {
           status: 'error',
           error: errorText,
           createdAt: Date.now(),
@@ -700,12 +781,13 @@ export function registerYnabRoutes(app: Express, port: number): void {
         ? 'L’autorisation YNAB a été annulée ou refusée.'
         : 'YNAB authorization was canceled or declined.';
       recordHandoffError(msg);
-      res.status(200).send(
-        renderOAuthPopupHtml(
-          { type: 'YNAB_OAUTH_ERROR', error: msg },
-          isFr ? 'Connexion YNAB annulée' : 'YNAB Connection Canceled',
-          msg
-        )
+      sendOAuthPopupResponse(
+        res,
+        200,
+        { type: 'YNAB_OAUTH_ERROR', error: msg },
+        isFr ? 'Connexion YNAB annulée' : 'YNAB Connection Canceled',
+        msg,
+        targetOrigin
       );
       return;
     }
@@ -716,12 +798,13 @@ export function registerYnabRoutes(app: Express, port: number): void {
         ? 'Aucun code d’autorisation YNAB n’a été reçu. Veuillez relancer la connexion depuis ClearBasis.'
         : 'No YNAB authorization code was received. Please start the connection again from ClearBasis.';
       recordHandoffError(msg);
-      res.status(400).send(
-        renderOAuthPopupHtml(
-          { type: 'YNAB_OAUTH_ERROR', error: msg },
-          isFr ? 'Erreur d’autorisation YNAB' : 'YNAB Authorization Error',
-          msg
-        )
+      sendOAuthPopupResponse(
+        res,
+        400,
+        { type: 'YNAB_OAUTH_ERROR', error: msg },
+        isFr ? 'Erreur d’autorisation YNAB' : 'YNAB Authorization Error',
+        msg,
+        targetOrigin
       );
       return;
     }
@@ -731,12 +814,13 @@ export function registerYnabRoutes(app: Express, port: number): void {
       const msg = isFr
         ? 'Requête OAuth YNAB invalide ou expirée. Veuillez relancer la connexion depuis ClearBasis.'
         : 'Invalid or expired YNAB OAuth state. Please start the connection again from ClearBasis.';
-      res.status(400).send(
-        renderOAuthPopupHtml(
-          { type: 'YNAB_OAUTH_ERROR', error: msg },
-          isFr ? 'Erreur d’autorisation YNAB' : 'YNAB Authorization Error',
-          msg
-        )
+      sendOAuthPopupResponse(
+        res,
+        400,
+        { type: 'YNAB_OAUTH_ERROR', error: msg },
+        isFr ? 'Erreur d’autorisation YNAB' : 'YNAB Authorization Error',
+        msg,
+        targetOrigin
       );
       return;
     }
@@ -761,12 +845,13 @@ export function registerYnabRoutes(app: Express, port: number): void {
           ? 'Impossible d’échanger le code d’autorisation YNAB. Vérifiez que l’URL de redirection correspond exactement à votre application YNAB.'
           : 'Could not exchange the YNAB authorization code. Verify that the Redirect URI matches your YNAB OAuth app settings.';
         recordHandoffError(msg);
-        res.status(400).send(
-          renderOAuthPopupHtml(
-            { type: 'YNAB_OAUTH_ERROR', error: msg },
-            isFr ? 'Échec de l’échange OAuth' : 'OAuth Exchange Failed',
-            msg
-          )
+        sendOAuthPopupResponse(
+          res,
+          400,
+          { type: 'YNAB_OAUTH_ERROR', error: msg },
+          isFr ? 'Échec de l’échange OAuth' : 'OAuth Exchange Failed',
+          msg,
+          targetOrigin
         );
         return;
       }
@@ -792,49 +877,52 @@ export function registerYnabRoutes(app: Express, port: number): void {
         clientSecret
       );
 
-      pendingHandoffs.set(stateCheck.nonce, {
+      setBounded(pendingHandoffs, stateCheck.nonce, {
         status: 'success',
         sessionToken: sealedToken,
         createdAt: now,
       });
 
-      res.status(200).send(
-        renderOAuthPopupHtml(
-          { type: 'YNAB_OAUTH_SUCCESS', sessionToken: sealedToken },
-          isFr ? 'YNAB connecté avec succès' : 'YNAB Connected',
-          isFr
-            ? 'Vous pouvez fermer cette fenêtre et revenir à ClearBasis.'
-            : 'Authentication successful. You can close this window and return to ClearBasis.'
-        )
+      sendOAuthPopupResponse(
+        res,
+        200,
+        { type: 'YNAB_OAUTH_SUCCESS', sessionToken: sealedToken },
+        isFr ? 'YNAB connecté avec succès' : 'YNAB Connected',
+        isFr
+          ? 'Vous pouvez fermer cette fenêtre et revenir à ClearBasis.'
+          : 'Authentication successful. You can close this window and return to ClearBasis.',
+        targetOrigin
       );
     } catch {
       const msg = isFr
         ? 'Une erreur est survenue lors de la connexion à YNAB. Réessayez.'
         : 'An error occurred while connecting to YNAB. Please try again.';
       recordHandoffError(msg);
-      res.status(502).send(
-        renderOAuthPopupHtml(
-          { type: 'YNAB_OAUTH_ERROR', error: msg },
-          isFr ? 'Erreur de connexion' : 'Connection Error',
-          msg
-        )
+      sendOAuthPopupResponse(
+        res,
+        502,
+        { type: 'YNAB_OAUTH_ERROR', error: msg },
+        isFr ? 'Erreur de connexion' : 'Connection Error',
+        msg,
+        targetOrigin
       );
     }
   };
 
-  app.get(['/auth/ynab/callback', '/auth/ynab/callback/'], handleCallback);
+  app.get(['/auth/ynab/callback', '/auth/ynab/callback/'], ynabCallbackLimiter, handleCallback);
 
-  // 4. Disconnect server-side YNAB session
-  app.post('/api/ynab/disconnect', (req, res) => {
+  // 4. Disconnect server-side YNAB session (only revoke cryptographically valid tokens to prevent map-flooding DoS)
+  app.post('/api/ynab/disconnect', ynabApiLimiter, (req, res) => {
     const token = extractBearerToken(req);
-    if (token) {
-      revokedSessionHashes.set(hashToken(token), Date.now());
+    const { clientSecret } = getYnabCredentials();
+    if (token && clientSecret && unsealSessionToken(token, clientSecret)) {
+      setBounded(revokedSessionHashes, hashToken(token), Date.now());
     }
     res.json({ disconnected: true });
   });
 
   // 5. List user's YNAB budgets
-  app.get('/api/ynab/budgets', async (req, res) => {
+  app.get('/api/ynab/budgets', ynabApiLimiter, async (req, res) => {
     const isFr = req.query.locale === 'fr';
     const token = extractBearerToken(req);
     if (!token) {
@@ -870,7 +958,7 @@ export function registerYnabRoutes(app: Express, port: number): void {
   });
 
   // 6. List categories & accounts for a selected budget
-  app.get('/api/ynab/budgets/:budgetId/details', async (req, res) => {
+  app.get('/api/ynab/budgets/:budgetId/details', ynabApiLimiter, async (req, res) => {
     const isFr = req.query.locale === 'fr';
     const token = extractBearerToken(req);
     if (!token) {
@@ -945,7 +1033,7 @@ export function registerYnabRoutes(app: Express, port: number): void {
   });
 
   // 7. Compute live pre-fill preview from mapped categories + optional mortgage account
-  app.post('/api/ynab/budgets/:budgetId/preview', async (req, res) => {
+  app.post('/api/ynab/budgets/:budgetId/preview', ynabApiLimiter, async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const isFr = body.locale === 'fr';
     const token = extractBearerToken(req);

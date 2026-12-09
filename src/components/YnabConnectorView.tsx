@@ -282,12 +282,7 @@ export function YnabConnectorView({
     };
 
     const handleMessage = (event: MessageEvent) => {
-      const origin = event.origin;
-      const isTrustedOrigin =
-        origin === window.location.origin ||
-        origin.endsWith('.run.app') ||
-        origin.includes('localhost');
-      if (!isTrustedOrigin) return;
+      if (event.origin !== window.location.origin) return;
       applyAuthPayload(
         event.data as { type?: string; sessionToken?: string; error?: string } | null
       );

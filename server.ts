@@ -5,6 +5,11 @@ import multer from 'multer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  createRateLimiter,
+  enforceSameOrigin,
+  securityHeadersMiddleware,
+} from './server/middleware/security';
 import { registerYnabRoutes } from './server/ynabRoutes';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -215,9 +220,28 @@ async function generateWithFreeTierFallback(
 
 async function createApp() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  app.use(securityHeadersMiddleware(isProd));
+  app.use('/api', enforceSameOrigin(PORT, isProd));
   app.use(express.json({ limit: '100kb' }));
 
-  app.post('/api/market-comps', async (req, res) => {
+  const marketCompsLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 15,
+    messageEn: 'Too many market lookup requests. Please wait a few minutes and try again.',
+    messageFr: 'Trop de requêtes de recherche de marché. Veuillez patienter quelques minutes.',
+  });
+
+  const parseDocumentsLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 10,
+    messageEn: 'Too many document parsing requests. Please wait a few minutes and try again.',
+    messageFr: 'Trop de requêtes d’analyse de documents. Veuillez patienter quelques minutes.',
+  });
+
+  app.post('/api/market-comps', marketCompsLimiter, async (req, res) => {
     const body = req.body ?? {};
     const locale: 'en' | 'fr' = body.locale === 'fr' ? 'fr' : 'en';
     const isFr = locale === 'fr';
@@ -643,7 +667,7 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
     }
   }
 
-  app.post('/api/parse-documents', (req, res) => {
+  app.post('/api/parse-documents', parseDocumentsLimiter, (req, res) => {
     memoryUpload.array('files', MAX_FILES)(req, res, async (uploadErr: unknown) => {
       const locale: 'en' | 'fr' = req.body?.locale === 'fr' ? 'fr' : 'en';
       const isFr = locale === 'fr';

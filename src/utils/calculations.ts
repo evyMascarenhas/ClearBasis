@@ -994,16 +994,27 @@ export function generateCsvReport(
         ['Total Cash Invested Out-of-Pocket', Math.round(metrics.totalCashInvestedFull)],
       ];
 
-  return rows
-    .map((r) =>
-      r
-        .map((cell) => {
-          const str = String(cell);
-          return str.includes(',') || str.includes('"') ? `"${str.replace(/"/g, '""')}"` : str;
-        })
-        .join(',')
-    )
-    .join('\n');
+  return rows.map((r) => r.map(escapeCsvCell).join(',')).join('\n');
+}
+
+/**
+ * Escapes a CSV cell per RFC 4180 and neutralizes spreadsheet formula injection
+ * (cells beginning with =, +, -, @, tab, or carriage return) while leaving plain
+ * numeric values (including negative numbers) untouched.
+ */
+function escapeCsvCell(cell: string | number): string {
+  if (typeof cell === 'number') {
+    return Number.isFinite(cell) ? String(cell) : '0';
+  }
+  let str = String(cell);
+  const isPlainNumeric = /^-?\d+(?:[.,]\d+)?%?$/.test(str.trim());
+  if (!isPlainNumeric && /^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[,"\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
 }
 
 export function generateAmortizationCsv(
@@ -1076,5 +1087,5 @@ export function generateAmortizationCsv(
         ]),
       ];
 
-  return rows.map((r) => r.join(',')).join('\n');
+  return rows.map((r) => r.map(escapeCsvCell).join(',')).join('\n');
 }
