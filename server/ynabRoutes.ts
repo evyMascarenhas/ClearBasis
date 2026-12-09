@@ -6,7 +6,9 @@ import {
 } from '../shared/domain/improvementClassifier';
 import type { ServerConfigStore } from './config/configStore';
 import { createRateLimiter, getCanonicalAppOrigin } from './middleware/security';
+import { createServerLog } from './observability/serverLogger';
 
+const ynabLog = createServerLog('YNAB');
 const YNAB_OAUTH_AUTHORIZE_URL = 'https://app.ynab.com/oauth/authorize';
 const YNAB_OAUTH_TOKEN_URL = 'https://app.ynab.com/oauth/token';
 const YNAB_API_BASE = 'https://api.ynab.com/v1';
@@ -689,6 +691,7 @@ export function registerYnabRoutes(
       state,
     });
 
+    ynabLog.info('oauth.started', { locale: isFr ? 'fr' : 'en' });
     res.json({
       url: `${YNAB_OAUTH_AUTHORIZE_URL}?${params.toString()}`,
       pollToken,
@@ -906,6 +909,7 @@ export function registerYnabRoutes(
     const { clientSecret } = getYnabCredentials();
     if (token && clientSecret && unsealSessionToken(token, clientSecret)) {
       setBounded(revokedSessionHashes, hashToken(token), Date.now());
+      ynabLog.info('session.revoked');
     }
     res.json({ disconnected: true });
   });
@@ -940,6 +944,7 @@ export function registerYnabRoutes(
         }))
         .sort((a, b) => b.lastModifiedOn.localeCompare(a.lastModifiedOn));
 
+      ynabLog.info('budgets.listed', { count: budgets.length });
       res.json({ budgets });
     } catch (err) {
       sendYnabError(res, err, isFr);

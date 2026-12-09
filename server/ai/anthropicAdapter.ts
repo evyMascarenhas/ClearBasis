@@ -1,4 +1,5 @@
 import { AI_PROVIDER_CATALOG } from '../../shared/domain/config.ts';
+import { createServerLog } from '../observability/serverLogger.ts';
 import {
   AiProviderError,
   dedupeSources,
@@ -9,6 +10,7 @@ import {
   type AiProviderPort,
 } from './types.ts';
 
+const log = createServerLog('AI:Anthropic');
 const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
 
@@ -80,6 +82,7 @@ export class AnthropicAdapter implements AiProviderPort {
   }
 
   private async postMessages(body: Record<string, unknown>): Promise<AnthropicResponsePayload> {
+    const started = Date.now();
     const resp = await this.fetchImpl(ANTHROPIC_MESSAGES_URL, {
       method: 'POST',
       headers: {
@@ -93,6 +96,7 @@ export class AnthropicAdapter implements AiProviderPort {
     const data = (await resp.json().catch(() => ({}))) as AnthropicResponsePayload;
     if (!resp.ok) {
       const msg = data.error?.message || `Anthropic API error (${resp.status})`;
+      log.warn('messages.failed', { model: this.model, status: resp.status, durationMs: Date.now() - started });
       if (resp.status === 401 || resp.status === 403) {
         throw new AiProviderError('anthropic', 'AUTH_INVALID', resp.status, msg);
       }
@@ -105,6 +109,7 @@ export class AnthropicAdapter implements AiProviderPort {
       throw new AiProviderError('anthropic', 'UPSTREAM_ERROR', 502, msg);
     }
 
+    log.debug('messages.ok', { model: this.model, durationMs: Date.now() - started });
     return data;
   }
 

@@ -74,6 +74,8 @@ export interface ExtractionPipelineSummary {
   compiledTemplates?: DocumentExtractionTemplate[];
   /** Where learned templates were loaded from during this parse run */
   templateStorage?: 'firestore' | 'local';
+  /** PII-safe structural trace log explaining Tier 0 / Tier 1 / Tier 2 / compiler decisions */
+  diagnostics?: string[];
 }
 
 const VALID_FILE_TYPES = new Set<'pdf' | 'csv' | 'txt'>(['pdf', 'csv', 'txt']);

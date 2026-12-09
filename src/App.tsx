@@ -73,6 +73,11 @@ import {
   PRESET_SCENARIOS,
   type WorkspaceIngestionPatch,
 } from './utils/calculations';
+import { createClientLog } from './utils/clientLogger';
+
+const appLog = createClientLog('App');
+const vaultLog = createClientLog('CloudVault');
+const marketLog = createClientLog('MarketComps');
 
 const ENV_GOOGLE_MAPS_API_KEY =
   (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() ?? '';
@@ -219,11 +224,16 @@ function ClearBasisApp() {
   // Firebase auth subscription (degrades cleanly to local-only mode if Firebase is unconfigured)
   useEffect(() => {
     if (!auth) {
+      vaultLog.info('auth.local_only');
       setUser(null);
       setAuthReady(true);
       return;
     }
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      vaultLog.info('auth.state_changed', {
+        signedIn: Boolean(firebaseUser),
+        emailVerified: Boolean(firebaseUser?.emailVerified),
+      });
       setUser(firebaseUser);
       setAuthReady(true);
     });
@@ -251,14 +261,24 @@ function ClearBasisApp() {
     setCloudError(null);
 
     (async () => {
+      const started = Date.now();
       try {
         await ensureUserAccount(userUid, localeRef.current);
         const [workspaces, documents, extractionTemplates] = await Promise.all([
           listSavedWorkspaces(userUid),
           listParsedDocuments(userUid),
-          listUserExtractionTemplates(userUid).catch(() => [] as DocumentExtractionTemplate[]),
+          listUserExtractionTemplates(userUid).catch((err) => {
+            vaultLog.warn('templates.load_failed', { err });
+            return [] as DocumentExtractionTemplate[];
+          }),
         ]);
         if (cancelled) return;
+        vaultLog.info('vault.loaded', {
+          workspaces: workspaces.length,
+          documents: documents.length,
+          extractionTemplates: extractionTemplates.length,
+          durationMs: Date.now() - started,
+        });
         setSavedWorkspaces(workspaces);
         setSavedDocuments(documents);
         setSavedExtractionTemplates(extractionTemplates);
@@ -572,6 +592,13 @@ function ClearBasisApp() {
 
     setIsLoadingMarket(true);
     setMarketError(null);
+    const started = Date.now();
+    marketLog.info('search.start', {
+      locale,
+      propertyType: propertyProfile.propertyType,
+      bedrooms: propertyProfile.bedrooms,
+      bathrooms: propertyProfile.bathrooms,
+    });
 
     try {
       const response = await fetch('/api/market-comps', {
@@ -594,6 +621,7 @@ function ClearBasisApp() {
         }),
       });
 
+      const requestId = response.headers.get('x-request-id') ?? undefined;
       const payload = (await response.json().catch(() => ({}))) as Partial<MarketCompsReport> & {
         error?: string;
       };
@@ -602,9 +630,17 @@ function ClearBasisApp() {
         throw new Error(payload.error || t.app.marketGenericError);
       }
 
+      marketLog.info('search.complete', {
+        requestId,
+        status: response.status,
+        comparablesCount: payload.comparables?.length ?? 0,
+        sourcesCount: payload.sources?.length ?? 0,
+        durationMs: Date.now() - started,
+      });
       setMarketReport(payload as MarketCompsReport);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : t.app.marketRequestFailed;
+      marketLog.error('search.failed', { durationMs: Date.now() - started, err });
       setMarketError(msg);
     } finally {
       setIsLoadingMarket(false);
@@ -612,6 +648,7 @@ function ClearBasisApp() {
   };
 
   const handleSelectView = (view: ActiveView) => {
+    appLog.debug('navigation.select_view', { view });
     setActiveView(view);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };

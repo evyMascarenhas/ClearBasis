@@ -1,4 +1,5 @@
 import { AI_PROVIDER_CATALOG } from '../../shared/domain/config.ts';
+import { createServerLog } from '../observability/serverLogger.ts';
 import {
   AiProviderError,
   dedupeSources,
@@ -9,6 +10,7 @@ import {
   type AiProviderPort,
 } from './types.ts';
 
+const log = createServerLog('AI:OpenAI');
 const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
 
 export interface OpenAiAdapterOptions {
@@ -77,6 +79,7 @@ export class OpenAiAdapter implements AiProviderPort {
   }
 
   private async postResponses(body: Record<string, unknown>): Promise<OpenAiResponsePayload> {
+    const started = Date.now();
     const resp = await this.fetchImpl(OPENAI_RESPONSES_URL, {
       method: 'POST',
       headers: {
@@ -89,6 +92,7 @@ export class OpenAiAdapter implements AiProviderPort {
     const data = (await resp.json().catch(() => ({}))) as OpenAiResponsePayload;
     if (!resp.ok) {
       const msg = data.error?.message || `OpenAI API error (${resp.status})`;
+      log.warn('responses.failed', { model: this.model, status: resp.status, durationMs: Date.now() - started });
       if (resp.status === 401 || resp.status === 403) {
         throw new AiProviderError('openai', 'AUTH_INVALID', resp.status, msg);
       }
@@ -101,6 +105,7 @@ export class OpenAiAdapter implements AiProviderPort {
       throw new AiProviderError('openai', 'UPSTREAM_ERROR', 502, msg);
     }
 
+    log.debug('responses.ok', { model: this.model, durationMs: Date.now() - started });
     return data;
   }
 

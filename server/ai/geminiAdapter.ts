@@ -1,4 +1,5 @@
 import { AI_PROVIDER_CATALOG } from '../../shared/domain/config.ts';
+import { createServerLog } from '../observability/serverLogger.ts';
 import {
   AiProviderError,
   dedupeSources,
@@ -8,6 +9,8 @@ import {
   type AiMarketCompsResult,
   type AiProviderPort,
 } from './types.ts';
+
+const log = createServerLog('AI:Gemini');
 
 type GeminiSdkModule = typeof import('@google/genai');
 type GeminiClient = InstanceType<GeminiSdkModule['GoogleGenAI']>;
@@ -88,25 +91,31 @@ export class GeminiAdapter implements AiProviderPort {
 
     for (const modelName of candidateModels) {
       for (let attempt = 1; attempt <= 2; attempt++) {
+        const started = Date.now();
         try {
           const response = await ai.models.generateContent(buildRequest(modelName));
+          log.debug('generate.ok', { model: modelName, attempt, durationMs: Date.now() - started });
           return { response, usedModel: modelName };
         } catch (err: unknown) {
           lastErr = err;
           if (this.isModelNotFound(err)) {
+            log.warn('generate.model_not_found_fallback', { model: modelName });
             break; // Try next active model immediately
           }
           const mapped = this.mapError(err);
           if (mapped.code === 'RATE_LIMITED') {
+            log.warn('generate.rate_limited_fallback', { model: modelName });
             break; // Try next fallback model immediately
           }
           if (mapped.code === 'UNAVAILABLE') {
+            log.warn('generate.unavailable_retry', { model: modelName, attempt });
             if (attempt < 2) {
               await new Promise((resolve) => setTimeout(resolve, attempt * 900));
               continue;
             }
             break;
           }
+          log.error('generate.failed', { model: modelName, code: mapped.code });
           throw mapped;
         }
       }

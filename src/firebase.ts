@@ -37,6 +37,7 @@ import {
   resolveEffectiveFirebaseConfig,
   type FirebaseConfigSource,
 } from './config/runtimeConfig';
+import { createClientLog } from './utils/clientLogger';
 import {
   CalculatorInputs,
   DocumentParseResult,
@@ -47,6 +48,8 @@ import {
   PropertyProfile,
   WorkspaceSnapshotRecord,
 } from './types/calculator';
+
+const firebaseLog = createClientLog('Firebase');
 
 const envFirebaseConfig: Partial<ClientFirebaseConfig> = {
   apiKey: (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim(),
@@ -85,12 +88,19 @@ if (resolvedFirebase.config) {
       ? getFirestore(app, resolvedFirebase.config.firestoreDatabaseId)
       : getFirestore(app);
     authInstance = getAuth(app);
+    firebaseLog.info('init.ok', {
+      source: resolvedFirebase.source,
+      projectId: resolvedFirebase.config.projectId,
+      databaseId: resolvedFirebase.config.firestoreDatabaseId || '(default)',
+    });
   } catch (err) {
-    console.error('Failed to initialize Firebase with active config:', err);
+    firebaseLog.error('init.failed', { source: resolvedFirebase.source, err });
     app = null;
     firestoreInstance = null;
     authInstance = null;
   }
+} else {
+  firebaseLog.info('init.unconfigured', { source: resolvedFirebase.source });
 }
 
 export const db: Firestore | null = firestoreInstance;
@@ -154,7 +164,13 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  firebaseLog.error('firestore.error', {
+    operationType,
+    path,
+    message: errInfo.error,
+    signedIn: Boolean(authInstance?.currentUser),
+    emailVerified: Boolean(authInstance?.currentUser?.emailVerified),
+  });
   throw new Error(JSON.stringify(errInfo));
 }
 

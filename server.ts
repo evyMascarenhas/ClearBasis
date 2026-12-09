@@ -18,17 +18,19 @@ import {
   matchBestTemplate,
   normalizeExtractedFieldKey,
   sanitizeUserTemplatesForExecution,
-  synthesizeAndVerifyTemplate,
+  synthesizeAndVerifyTemplateWithDiagnostics,
 } from './server/extraction/templateEngine';
 import {
   BUILTIN_EXTRACTION_TEMPLATES,
   ExtractionTemplateStore,
 } from './server/extraction/templateStore';
+import { createRequestLoggerMiddleware } from './server/middleware/requestLogger';
 import {
   createRateLimiter,
   enforceSameOrigin,
   securityHeadersMiddleware,
 } from './server/middleware/security';
+import { createServerLog } from './server/observability/serverLogger';
 import { registerTemplateRoutes } from './server/templateRoutes';
 import { registerYnabRoutes } from './server/ynabRoutes';
 import type {
@@ -195,6 +197,9 @@ function setCachedMarketComps(key: string, payload: Record<string, unknown>): vo
 
 async function createApp() {
   const app = express();
+  const bootLog = createServerLog('Server');
+  const marketLog = createServerLog('MarketComps');
+  const extractionLog = createServerLog('Extraction');
   const configStore = new ServerConfigStore({ port: PORT });
   const templateStore = new ExtractionTemplateStore();
 
@@ -202,6 +207,7 @@ async function createApp() {
   app.set('trust proxy', 1);
 
   app.use(securityHeadersMiddleware(isProd));
+  app.use(createRequestLoggerMiddleware());
   app.use('/api', enforceSameOrigin(PORT, isProd));
   app.use(express.json({ limit: '100kb' }));
 
@@ -227,6 +233,7 @@ async function createApp() {
     const body = req.body ?? {};
     const locale: 'en' | 'fr' = body.locale === 'fr' ? 'fr' : 'en';
     const isFr = locale === 'fr';
+    const startedAt = Date.now();
 
     try {
       const address = typeof body.address === 'string' ? body.address.trim() : '';
@@ -265,6 +272,11 @@ async function createApp() {
 
       const cached = getCachedMarketComps(cacheKey);
       if (cached) {
+        marketLog.info('search.cache_hit', {
+          provider: aiProvider.id,
+          model: aiProvider.model,
+          locale,
+        });
         res.json(cached);
         return;
       }
@@ -432,11 +444,22 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
         searchedAt: new Date().toISOString(),
       };
       setCachedMarketComps(cacheKey, responsePayload);
+      marketLog.info('search.complete', {
+        provider: aiResult.provider,
+        model: aiResult.model,
+        usedWebSearch: aiResult.usedWebSearch,
+        comparablesCount: comparables.length,
+        sourcesCount: sources.length,
+        durationMs: Date.now() - startedAt,
+      });
       res.json(responsePayload);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Unexpected server error';
-      console.error('Market comps lookup failed:', message);
       const { status, error } = formatAiProviderError(err, isFr, 'market');
+      marketLog.error('search.failed', {
+        status,
+        durationMs: Date.now() - startedAt,
+        err,
+      });
       res.status(status).json({ error });
     }
   });
@@ -696,6 +719,7 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
         const sanitizedFileNames: string[] = [];
         const docParts: AiDocumentPart[] = [];
         const fileAudits: FileExtractionAudit[] = [];
+        const diagnostics: string[] = [];
         const llmTextCandidates: Array<{
           fileName: string;
           fileKind: 'pdf' | 'csv' | 'txt';
@@ -722,6 +746,10 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
           ? [...clientDbTemplates, ...BUILTIN_EXTRACTION_TEMPLATES]
           : templateStore.listAll();
 
+        diagnostics.push(
+          `[Init] files=${files.length} storage=${templateStorage} forceAi=${forceAi} learnTemplates=${learnTemplates} activeTemplates=${activeTemplates.length} (learned=${activeTemplates.filter((t) => t.source === 'learned').length}, builtin=${activeTemplates.filter((t) => t.source === 'builtin').length})`
+        );
+
         for (const file of files) {
           const cleanName = sanitizeFilename(file.originalname);
           const verified = detectVerifiedUploadType(file);
@@ -738,6 +766,17 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
 
           // --- Tier 0 & Tier 1: Local text extraction + Deterministic Template Runner (0 AI tokens) ---
           const localExtract = extractLocalTextFromUpload(file.buffer, verified.mimeType);
+          const stats = localExtract.stats;
+          diagnostics.push(
+            `[Tier0:${cleanName}] kind=${localExtract.fileKind} mime=${verified.mimeType} bytes=${file.buffer.length} selectableText=${Boolean(localExtract.text)}${
+              localExtract.reason ? ` reason=${localExtract.reason}` : ''
+            }${
+              stats
+                ? ` streams=${stats.streamCount} textStreams=${stats.textStreamCount} chars=${stats.rawChars} lines=${stats.lineCount} printable=${stats.printableRatio}`
+                : ''
+            }`
+          );
+
           if (!forceAi && localExtract.text && localExtract.fileKind !== 'image') {
             const matchedTemplate = matchBestTemplate(
               localExtract.text,
@@ -750,6 +789,9 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
                 cleanName,
                 matchedTemplate,
                 todayIso
+              );
+              diagnostics.push(
+                `[Tier1:${cleanName}] matched=${matchedTemplate.id} (${matchedTemplate.source}) rules=${matchedTemplate.rules.length} extracted=${templateFields.length} keys=[${templateFields.map((f) => f.fieldKey).join(',')}]`
               );
               if (templateFields.length > 0) {
                 if (!hasClientDbTemplates || matchedTemplate.source === 'builtin') {
@@ -768,7 +810,15 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
                 });
                 continue; // Skips Tier 2 LLM completely for this file!
               }
+            } else {
+              diagnostics.push(
+                `[Tier1:${cleanName}] matched=none (escalating to Tier 2 AI)`
+              );
             }
+          } else {
+            diagnostics.push(
+              `[Tier1:${cleanName}] skipped (${forceAi ? 'forceAi=true' : localExtract.reason || 'no_text'})`
+            );
           }
 
           // Track selectable text for post-LLM self-verifying template synthesis
@@ -807,11 +857,19 @@ Search recent sold homes, active listings, and median home value / price-per-sqf
             ? `Extraction locale instantanée (0 jeton IA) via modèle enregistré (${templateNames}). Documents supprimés de la mémoire.`
             : `Instant local extraction (0 AI tokens used) via saved template (${templateNames}). Raw files discarded from memory.`;
 
+          extractionLog.info('parse.template_fast_path', {
+            files: sanitizedFileNames.length,
+            extractedFields: dedupedFields.size,
+            storage: templateStorage,
+            trace: diagnostics,
+          });
+
           const extractionSummary: ExtractionPipelineSummary = {
             method: 'template',
             files: fileAudits,
             learnedTemplates: [],
             templateStorage,
+            diagnostics,
           };
 
           res.json({
@@ -1065,24 +1123,48 @@ Return ONLY structured JSON matching the response schema.`;
           });
         }
 
+        diagnostics.push(
+          `[Tier2] provider=${aiResult.provider} model=${aiResult.model} sentFiles=${docParts.length} rawFields=${rawFields.length} acceptedFields=${Array.from(llmFieldsByFile.values()).flat().length} keys=[${Array.from(new Set(Array.from(llmFieldsByFile.values()).flat().map((f) => f.fieldKey))).join(',')}]`
+        );
+
         const compiledTemplates: DocumentExtractionTemplate[] = [];
 
-        if (learnTemplates && llmTextCandidates.length > 0) {
+        if (!learnTemplates) {
+          diagnostics.push('[Compiler] skipped (learnTemplates=false)');
+        } else if (llmTextCandidates.length === 0) {
+          diagnostics.push(
+            '[Compiler] skipped (no selectable local text from Tier 0 — scanned/CID/encrypted PDF or image)'
+          );
+        } else {
           for (const candidateDoc of llmTextCandidates) {
             const perFileFields =
               llmFieldsByFile.get(candidateDoc.fileName) ??
               (docParts.length === 1
                 ? Array.from(llmFieldsByFile.values()).flat()
                 : []);
-            if (perFileFields.length === 0) continue;
+            if (perFileFields.length === 0) {
+              diagnostics.push(
+                `[Compiler:${candidateDoc.fileName}] skipped (0 LLM fields attributed to file)`
+              );
+              continue;
+            }
 
-            const compiled = synthesizeAndVerifyTemplate({
+            const synthesis = synthesizeAndVerifyTemplateWithDiagnostics({
               rawText: candidateDoc.rawText,
               fileName: candidateDoc.fileName,
               fileKind: candidateDoc.fileKind,
               llmFields: perFileFields,
               todayIso,
             });
+            diagnostics.push(
+              `[Compiler:${candidateDoc.fileName}] outcome=${synthesis.outcome} candidates=${synthesis.candidateRuleCount} verified=${synthesis.verifiedRuleCount} matchAll=${synthesis.matchAllCount}${
+                synthesis.unmatchedFieldKeys.length > 0
+                  ? ` unmatchedKeys=[${synthesis.unmatchedFieldKeys.join(',')}]`
+                  : ''
+              }`
+            );
+
+            const compiled = synthesis.template;
             if (compiled) {
               if (hasClientDbTemplates) {
                 // Signed-in DB mode: hand verified template back to client for owner-only Firestore persistence
@@ -1092,6 +1174,9 @@ Return ONLY structured JSON matching the response schema.`;
                   name: compiled.name,
                   fieldCount: compiled.rules.length,
                 });
+                diagnostics.push(
+                  `[Compiler:${candidateDoc.fileName}] handedBackForFirestore id=${compiled.id} rules=${compiled.rules.length}`
+                );
               } else {
                 // Signed-out fallback: persist to local server JSON store
                 const saved = templateStore.saveLearnedTemplate(compiled);
@@ -1101,6 +1186,9 @@ Return ONLY structured JSON matching the response schema.`;
                   name: saved.name,
                   fieldCount: saved.rules.length,
                 });
+                diagnostics.push(
+                  `[Compiler:${candidateDoc.fileName}] savedLocal id=${saved.id} rules=${saved.rules.length}`
+                );
               }
             }
           }
@@ -1151,6 +1239,18 @@ Return ONLY structured JSON matching the response schema.`;
             : 'Documents analyzed in memory and discarded immediately after extraction.';
 
         const usedAnyTemplate = fileAudits.some((a) => a.method === 'template');
+        extractionLog.info('parse.complete', {
+          method: usedAnyTemplate ? 'hybrid' : 'llm',
+          provider: aiResult.provider,
+          model: aiResult.model,
+          files: sanitizedFileNames.length,
+          extractedFields: dedupedFields.size,
+          extractedImprovements: extractedImprovements.length,
+          learnedTemplates: learnedTemplates.length,
+          storage: templateStorage,
+          trace: diagnostics,
+        });
+
         const extractionSummary: ExtractionPipelineSummary = {
           method: usedAnyTemplate ? 'hybrid' : 'llm',
           provider: aiResult.provider,
@@ -1159,6 +1259,7 @@ Return ONLY structured JSON matching the response schema.`;
           learnedTemplates,
           ...(compiledTemplates.length > 0 ? { compiledTemplates } : {}),
           templateStorage,
+          diagnostics,
         };
 
         res.json({
@@ -1171,9 +1272,8 @@ Return ONLY structured JSON matching the response schema.`;
           extractionSummary,
         });
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : 'Unexpected server error';
-        console.error('Document parsing failed:', message);
         const { status, error } = formatAiProviderError(err, isFr, 'documents');
+        extractionLog.error('parse.failed', { status, err });
         res.status(status).json({ error });
       } finally {
         // Explicit parse-and-discard: release buffer references immediately
@@ -1208,11 +1308,18 @@ Return ONLY structured JSON matching the response schema.`;
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ClearBasis Canada server running on http://0.0.0.0:${PORT}`);
+    const publicStatus = configStore.getPublicStatus();
+    bootLog.info('server.listening', {
+      port: PORT,
+      nodeEnv: process.env.NODE_ENV || 'development',
+      activeAiProvider: publicStatus.activeAiProvider,
+      templatesLoaded: templateStore.listAll().length,
+      ynabConfigured: publicStatus.ynab.configured,
+    });
   });
 }
 
 createApp().catch((err) => {
-  console.error('Failed to start server:', err);
+  createServerLog('Server').error('server.boot_failed', { err });
   process.exit(1);
 });

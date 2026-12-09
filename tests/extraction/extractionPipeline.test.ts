@@ -452,5 +452,65 @@ test('Tier 1: extracts Quebec School Tax Bill (Taxes scolaires) at 0 tokens', ()
   assert.equal(byKey.get('propertyAddress'), '245, avenue des Érables, Québec, QC');
 });
 
+test('Tier 0 PDF regression: does not truncate on "ET" inside words like PROPRIETE/NET and preserves TJ word spaces', () => {
+  const stream = [
+    'BT',
+    '/F1 12 Tf',
+    '[(PROPRIETE) -250 (RESIDENTIELLE)] TJ',
+    '0 -16 Td',
+    '(MONTANT NET A PAYER: 3 479,26 $) Tj',
+    '0 -16 Td',
+    '(BUDGET ANNUEL CONFIRMATION) Tj',
+    'ET',
+  ].join('\n');
+
+  const pdf = buildMinimalPdf(stream, { compress: true });
+  const res = extractTextFromPdfBuffer(pdf);
+  assert.ok(res.text, 'Expected selectable text from PDF with ET inside words');
+  assert.ok(res.text.includes('PROPRIETE RESIDENTIELLE'), `Got: ${res.text}`);
+  assert.ok(res.text.includes('MONTANT NET A PAYER: 3 479,26 $'), `Got: ${res.text}`);
+  assert.ok(res.text.includes('BUDGET ANNUEL CONFIRMATION'), `Got: ${res.text}`);
+});
+
+test('Template Compiler: learns space-separated same-line and two-line PDF table layouts', () => {
+  const pdfExtractedText = [
+    'BANQUE NATIONALE DU CANADA',
+    'SOMMAIRE HYPOTHECAIRE ANNUEL',
+    'Solde du capital restant',
+    '412 500,00 $',
+    'Taux interet annuel 4,89 %',
+  ].join('\n');
+
+  const compiled = synthesizeAndVerifyTemplate({
+    rawText: pdfExtractedText,
+    fileName: 'bnc_sommaire.pdf',
+    fileKind: 'pdf',
+    llmFields: [
+      { fieldKey: 'remainingBalance', value: 412500 },
+      { fieldKey: 'interestRate', value: 4.89 },
+    ],
+  });
+
+  assert.ok(compiled, 'Expected compiler to learn two-line and space-separated PDF rows');
+  assert.equal(compiled.rules.length, 2);
+
+  // Re-run on a second statement with different values
+  const nextYear = [
+    'BANQUE NATIONALE DU CANADA',
+    'SOMMAIRE HYPOTHECAIRE ANNUEL',
+    'Solde du capital restant',
+    '398 100,00 $',
+    'Taux interet annuel 5,15 %',
+  ].join('\n');
+
+  const matched = matchBestTemplate(nextYear, 'pdf', [compiled]);
+  assert.ok(matched);
+  const extracted = executeTemplate(nextYear, 'bnc_2026.pdf', matched);
+  const byKey = new Map(extracted.map((f) => [f.fieldKey, f.value]));
+  assert.equal(byKey.get('remainingBalance'), 398100);
+  assert.equal(byKey.get('interestRate'), 5.15);
+});
+
+
 
 

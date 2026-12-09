@@ -6,6 +6,9 @@ import {
 } from './ai/providerFactory.ts';
 import type { ServerConfigPatch, ServerConfigStore } from './config/configStore.ts';
 import { createRateLimiter } from './middleware/security.ts';
+import { createServerLog } from './observability/serverLogger.ts';
+
+const log = createServerLog('Config');
 
 export function registerConfigRoutes(app: Express, configStore: ServerConfigStore): void {
   const configReadLimiter = createRateLimiter({
@@ -40,6 +43,7 @@ export function registerConfigRoutes(app: Express, configStore: ServerConfigStor
     const isFr = body.locale === 'fr';
 
     if (!configStore.canPersistServerConfig()) {
+      log.warn('server_config.write_disabled_prod');
       res.status(403).json({
         error: isFr
           ? 'La sauvegarde serveur est désactivée en production sans CONFIG_ADMIN_SECRET. Utilisez le mode clé de session (BYOK) ou exportez un fichier .env.'
@@ -54,6 +58,7 @@ export function registerConfigRoutes(app: Express, configStore: ServerConfigStor
         : undefined;
 
     if (!configStore.verifyAdminSecret(adminHeader)) {
+      log.warn('server_config.admin_secret_rejected');
       res.status(403).json({
         error: isFr
           ? 'Secret d’administration invalide (X-Config-Admin-Secret).'
@@ -91,6 +96,10 @@ export function registerConfigRoutes(app: Express, configStore: ServerConfigStor
     }
 
     const updated = configStore.update(patch);
+    log.info('server_config.updated', {
+      activeAiProvider: updated.activeAiProvider,
+      updatedFields: Object.keys(patch),
+    });
     res.json(updated);
   });
 
@@ -106,9 +115,15 @@ export function registerConfigRoutes(app: Express, configStore: ServerConfigStor
         model: body.model,
       });
       const result = await provider.testConnection();
+      log.info('ai_connection_test.ok', {
+        provider: result.provider,
+        model: result.model,
+        latencyMs: result.latencyMs,
+      });
       res.json(result);
     } catch (err: unknown) {
       const { status, error } = formatAiProviderError(err, isFr, 'test');
+      log.warn('ai_connection_test.failed', { status, provider: body.provider });
       res.status(status).json({ ok: false, error });
     }
   });

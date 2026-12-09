@@ -40,6 +40,7 @@ import {
 } from '../firebase';
 import { useLocale } from '../i18n/LocaleContext';
 import type { ActiveView } from '../types/calculator';
+import { AppLogsPanel } from './AppLogsPanel';
 
 interface SettingsViewProps {
   runtimeConfig: ClientRuntimeConfig;
@@ -1100,6 +1101,8 @@ export function SettingsView({
           </div>
         )}
       </section>
+
+      <AppLogsPanel />
     </div>
   );
 }

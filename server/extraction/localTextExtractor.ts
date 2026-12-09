@@ -1,13 +1,27 @@
 import zlib from 'zlib';
 
+export interface LocalTextExtractionStats {
+  streamCount: number;
+  textStreamCount: number;
+  rawChars: number;
+  lineCount: number;
+  printableRatio: number;
+}
+
 export interface LocalTextExtractionResult {
   fileKind: 'pdf' | 'csv' | 'txt' | 'image';
   text: string | null;
-  reason?: 'image_binary' | 'no_selectable_text' | 'encrypted_pdf';
+  reason?: 'image_binary' | 'no_selectable_text' | 'encrypted_pdf' | 'low_printable_ratio';
+  stats?: LocalTextExtractionStats;
 }
 
 const MAX_EXTRACTED_CHARS = 120_000;
 const MIN_MEANINGFUL_CHARS = 30;
+
+function isPdfDelimiterOrWs(ch: string | undefined): boolean {
+  if (!ch) return true;
+  return /[\s()<>[\]{}/%]/.test(ch);
+}
 
 function decodePdfLiteralString(raw: string): string {
   let out = '';
@@ -57,6 +71,8 @@ function decodePdfHexString(hex: string): string {
 function extractTextFromPdfContentStream(content: string): string {
   const lines: string[] = [];
   let currentLine = '';
+  let inTextObject = false;
+  let inArray = false;
 
   const flushLine = () => {
     const trimmed = currentLine.replace(/\s+/g, ' ').trim();
@@ -64,68 +80,123 @@ function extractTextFromPdfContentStream(content: string): string {
     currentLine = '';
   };
 
-  // Walk BT ... ET text blocks
-  let cursor = 0;
-  while (cursor < content.length) {
-    const btIdx = content.indexOf('BT', cursor);
-    if (btIdx === -1) break;
-    const etIdx = content.indexOf('ET', btIdx + 2);
-    if (etIdx === -1) break;
+  let i = 0;
+  const len = content.length;
 
-    const block = content.slice(btIdx + 2, etIdx);
-    cursor = etIdx + 2;
+  while (i < len) {
+    const ch = content[i];
 
-    let i = 0;
-    while (i < block.length) {
-      const ch = block[i];
-      if (ch === '(') {
-        // Parse balanced PDF literal string (...)
-        let depth = 1;
-        let j = i + 1;
-        while (j < block.length && depth > 0) {
-          if (block[j] === '\\') {
-            j += 2;
-            continue;
-          }
-          if (block[j] === '(') depth++;
-          else if (block[j] === ')') depth--;
-          j++;
+    // Skip PDF comments (% ... \n)
+    if (ch === '%') {
+      const nl = content.indexOf('\n', i + 1);
+      i = nl === -1 ? len : nl + 1;
+      continue;
+    }
+
+    // Parse balanced PDF literal string (...) — never misinterpret "ET" inside words like "(NET)" or "(PROPRIETE)"
+    if (ch === '(') {
+      let depth = 1;
+      let j = i + 1;
+      while (j < len && depth > 0) {
+        if (content[j] === '\\') {
+          j += 2;
+          continue;
         }
-        const inner = block.slice(i + 1, j - 1);
-        currentLine += decodePdfLiteralString(inner);
-        i = j;
-        continue;
+        if (content[j] === '(') depth++;
+        else if (content[j] === ')') depth--;
+        j++;
       }
+      if (inTextObject) {
+        const inner = content.slice(i + 1, j - 1);
+        currentLine += decodePdfLiteralString(inner);
+      }
+      i = j;
+      continue;
+    }
 
-      if (ch === '<' && block[i + 1] !== '<') {
-        const end = block.indexOf('>', i + 1);
-        if (end !== -1) {
-          const hex = block.slice(i + 1, end);
+    // Parse hex string <...> (skip dictionary delimiters << and >>)
+    if (ch === '<' && content[i + 1] !== '<') {
+      const end = content.indexOf('>', i + 1);
+      if (end !== -1) {
+        if (inTextObject) {
+          const hex = content.slice(i + 1, end);
           if (/^[0-9a-fA-F\s]+$/.test(hex)) {
             currentLine += decodePdfHexString(hex);
           }
-          i = end + 1;
-          continue;
         }
+        i = end + 1;
+        continue;
       }
+    }
 
-      // Line positioning operators (Td, TD, T*, Tm, ') trigger line breaks
+    if (ch === '[') {
+      inArray = true;
+      i++;
+      continue;
+    }
+    if (ch === ']') {
+      inArray = false;
+      i++;
+      continue;
+    }
+
+    // Inside TJ arrays, large negative kerning offsets (e.g. -250) encode word spaces
+    if (inTextObject && inArray && ch === '-' && /[0-9]/.test(content[i + 1] ?? '')) {
+      let j = i + 1;
+      while (j < len && /[0-9.]/.test(content[j])) j++;
+      const kerning = parseFloat(content.slice(i, j));
+      if (Number.isFinite(kerning) && kerning <= -120 && currentLine && !currentLine.endsWith(' ')) {
+        currentLine += ' ';
+      }
+      i = j;
+      continue;
+    }
+
+    // Check standalone PDF operators (BT, ET, Td, TD, T*, Tm, ')
+    const prevCh = i > 0 ? content[i - 1] : undefined;
+    if (isPdfDelimiterOrWs(prevCh)) {
+      if (ch === 'B' && content[i + 1] === 'T' && isPdfDelimiterOrWs(content[i + 2])) {
+        inTextObject = true;
+        i += 2;
+        continue;
+      }
+      if (ch === 'E' && content[i + 1] === 'T' && isPdfDelimiterOrWs(content[i + 2])) {
+        if (inTextObject) {
+          flushLine();
+        }
+        inTextObject = false;
+        inArray = false;
+        i += 2;
+        continue;
+      }
       if (
-        (ch === 'T' && (block[i + 1] === 'd' || block[i + 1] === 'D' || block[i + 1] === '*' || block[i + 1] === 'm')) ||
-        ch === "'"
+        inTextObject &&
+        ch === 'T' &&
+        (content[i + 1] === 'd' ||
+          content[i + 1] === 'D' ||
+          content[i + 1] === '*' ||
+          content[i + 1] === 'm') &&
+        isPdfDelimiterOrWs(content[i + 2])
       ) {
         if (currentLine.trim()) {
           flushLine();
         }
-        i += ch === "'" ? 1 : 2;
+        i += 2;
         continue;
       }
-
-      i++;
+      if (inTextObject && ch === "'" && isPdfDelimiterOrWs(content[i + 1])) {
+        if (currentLine.trim()) {
+          flushLine();
+        }
+        i += 1;
+        continue;
+      }
     }
-    flushLine();
+
+    i++;
   }
 
+  flushLine();
   return lines.join('\n');
 }
 
@@ -137,21 +208,28 @@ function extractTextFromPdfContentStream(content: string): string {
  */
 export function extractTextFromPdfBuffer(buffer: Buffer): {
   text: string | null;
-  reason?: 'no_selectable_text' | 'encrypted_pdf';
+  reason?: 'no_selectable_text' | 'encrypted_pdf' | 'low_printable_ratio';
+  stats: LocalTextExtractionStats;
 } {
   const latin = buffer.toString('latin1');
   if (latin.includes('/Encrypt')) {
-    return { text: null, reason: 'encrypted_pdf' };
+    return {
+      text: null,
+      reason: 'encrypted_pdf',
+      stats: { streamCount: 0, textStreamCount: 0, rawChars: 0, lineCount: 0, printableRatio: 0 },
+    };
   }
 
   const collected: string[] = [];
+  let streamCount = 0;
+  let textStreamCount = 0;
   let pos = 0;
 
   while (pos < buffer.length) {
     const streamIdx = latin.indexOf('stream', pos);
     if (streamIdx === -1) break;
 
-    const dictStart = Math.max(0, streamIdx - 400);
+    const dictStart = Math.max(0, streamIdx - 500);
     const dictSlice = latin.slice(dictStart, streamIdx);
 
     let dataStart = streamIdx + 'stream'.length;
@@ -166,6 +244,7 @@ export function extractTextFromPdfBuffer(buffer: Buffer): {
     if (dataEnd > dataStart && buffer[dataEnd - 1] === 0x0d) dataEnd--;
 
     pos = endStreamIdx + 'endstream'.length;
+    streamCount++;
 
     // Skip embedded raster image streams (/Subtype /Image)
     if (/\/Subtype\s*\/Image/.test(dictSlice)) {
@@ -192,6 +271,7 @@ export function extractTextFromPdfBuffer(buffer: Buffer): {
     }
 
     if (streamText.includes('BT') && streamText.includes('ET')) {
+      textStreamCount++;
       const extracted = extractTextFromPdfContentStream(streamText);
       if (extracted) {
         collected.push(extracted);
@@ -205,13 +285,25 @@ export function extractTextFromPdfBuffer(buffer: Buffer): {
 
   const combined = collected.join('\n').slice(0, MAX_EXTRACTED_CHARS).trim();
   const printableAlnum = (combined.match(/[a-zA-Z0-9\u00C0-\u024F]/g) ?? []).length;
+  const printableRatio = Math.round((printableAlnum / Math.max(1, combined.length)) * 100) / 100;
+  const lineCount = combined ? combined.split(/\r?\n/).filter((l) => l.trim()).length : 0;
+  const stats: LocalTextExtractionStats = {
+    streamCount,
+    textStreamCount,
+    rawChars: combined.length,
+    lineCount,
+    printableRatio,
+  };
 
   // Reject empty or garbled custom-CID-font output so Tier 2 multimodal LLM takes over
-  if (combined.length < MIN_MEANINGFUL_CHARS || printableAlnum / Math.max(1, combined.length) < 0.35) {
-    return { text: null, reason: 'no_selectable_text' };
+  if (combined.length < MIN_MEANINGFUL_CHARS) {
+    return { text: null, reason: 'no_selectable_text', stats };
+  }
+  if (printableRatio < 0.35) {
+    return { text: null, reason: 'low_printable_ratio', stats };
   }
 
-  return { text: combined };
+  return { text: combined, stats };
 }
 
 /**
@@ -223,17 +315,27 @@ export function extractLocalTextFromUpload(
 ): LocalTextExtractionResult {
   if (mimeType === 'text/csv') {
     const text = buffer.toString('utf8').slice(0, MAX_EXTRACTED_CHARS).trim();
-    return { fileKind: 'csv', text: text.length >= 10 ? text : null };
+    const lines = text ? text.split(/\r?\n/).filter((l) => l.trim()).length : 0;
+    return {
+      fileKind: 'csv',
+      text: text.length >= 10 ? text : null,
+      stats: { streamCount: 1, textStreamCount: 1, rawChars: text.length, lineCount: lines, printableRatio: 1 },
+    };
   }
 
   if (mimeType === 'text/plain') {
     const text = buffer.toString('utf8').slice(0, MAX_EXTRACTED_CHARS).trim();
-    return { fileKind: 'txt', text: text.length >= 10 ? text : null };
+    const lines = text ? text.split(/\r?\n/).filter((l) => l.trim()).length : 0;
+    return {
+      fileKind: 'txt',
+      text: text.length >= 10 ? text : null,
+      stats: { streamCount: 1, textStreamCount: 1, rawChars: text.length, lineCount: lines, printableRatio: 1 },
+    };
   }
 
   if (mimeType === 'application/pdf') {
     const res = extractTextFromPdfBuffer(buffer);
-    return { fileKind: 'pdf', text: res.text, reason: res.reason };
+    return { fileKind: 'pdf', text: res.text, reason: res.reason, stats: res.stats };
   }
 
   return { fileKind: 'image', text: null, reason: 'image_binary' };

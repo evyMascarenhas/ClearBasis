@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cloud,
+  Copy,
   FileSpreadsheet,
   FileText,
   FolderOpen,
@@ -48,6 +49,9 @@ import {
   isAdditiveFieldKey,
   resolveDocumentFieldValues,
 } from '../utils/calculations';
+import { createClientLog } from '../utils/clientLogger';
+
+const docsLog = createClientLog('Documents');
 
 interface DocumentsViewProps {
   inputs: CalculatorInputs;
@@ -172,6 +176,9 @@ export function DocumentsView({
   const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [deletingTemplateId, setDeletingTemplateId] = useState<string | null>(null);
   const [templateError, setTemplateError] = useState<string | null>(null);
+  const [diagnosticLines, setDiagnosticLines] = useState<string[]>([]);
+  const [showDebugLog, setShowDebugLog] = useState(false);
+  const [copiedLog, setCopiedLog] = useState(false);
 
   // When signed in, show user's private Firestore DB learned templates + built-ins.
   // When signed out, show local server store fallback + built-ins.
@@ -442,11 +449,27 @@ export function DocumentsView({
 
       hydratePreview(result, savedId);
 
+      const clientTrace: string[] = [
+        `[Client] signedIn=${Boolean(user)} sentFirestoreTemplates=${
+          user ? savedExtractionTemplates.length : 0
+        } serverTemplatesCached=${serverTemplates.length} forceAi=${forceAi} learnTemplates=${learnTemplates}`,
+        ...(result.extractionSummary?.diagnostics ?? []),
+      ];
+
       // Persist newly compiled templates & hit telemetry to Firestore DB when signed in
       if (user && result.extractionSummary) {
         const compiled = result.extractionSummary.compiledTemplates ?? [];
         for (const tpl of compiled) {
-          await onSaveExtractionTemplate(tpl);
+          const persisted = await onSaveExtractionTemplate(tpl);
+          if (persisted) {
+            clientTrace.push(
+              `[Firestore] saved template id=${persisted.id} name="${persisted.name}" rules=${persisted.rules.length}`
+            );
+          } else {
+            clientTrace.push(
+              `[Firestore] FAILED to save template id=${tpl.id} (check Firestore rules deployed for users/{uid}/extractionTemplates and browser console)`
+            );
+          }
         }
 
         const userTemplateIds = new Set(savedExtractionTemplates.map((t) => t.id));
@@ -454,6 +477,7 @@ export function DocumentsView({
         for (const audit of result.extractionSummary.files) {
           if (audit.method === 'template' && audit.templateId) {
             if (userTemplateIds.has(audit.templateId)) {
+              clientTrace.push(`[Firestore] incremented hitCount for template id=${audit.templateId}`);
               void onIncrementTemplateHit(audit.templateId);
             } else {
               hitBuiltin = true;
@@ -470,8 +494,22 @@ export function DocumentsView({
       ) {
         void loadTemplates();
       }
+
+      setDiagnosticLines(clientTrace);
+      setCopiedLog(false);
+      docsLog.info('parse.complete', {
+        method: result.extractionSummary?.method ?? 'unknown',
+        provider: result.extractionSummary?.provider,
+        model: result.extractionSummary?.model,
+        fields: result.extractedFields.length,
+        improvements: result.extractedImprovements.length,
+        learned: result.extractionSummary?.learnedTemplates.length ?? 0,
+        trace: clientTrace,
+      });
     } catch (err: unknown) {
-      setParseError(err instanceof Error ? err.message : t.documents.parseFailedError);
+      const msg = err instanceof Error ? err.message : t.documents.parseFailedError;
+      docsLog.error('parse.failed', { err });
+      setParseError(msg);
     } finally {
       setIsParsing(false);
     }
@@ -963,6 +1001,57 @@ export function DocumentsView({
                       </span>
                     </div>
                   )}
+
+                {diagnosticLines.length > 0 && (
+                  <div className="pt-2 border-t border-slate-200/70">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowDebugLog((prev) => !prev)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        {showDebugLog ? (
+                          <ChevronUp className="w-3 h-3" aria-hidden="true" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        {isFr
+                          ? `Journal de diagnostic (${diagnosticLines.length})`
+                          : `Extraction debug log (${diagnosticLines.length})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard
+                            ?.writeText(diagnosticLines.join('\n'))
+                            .then(() => {
+                              setCopiedLog(true);
+                              setTimeout(() => setCopiedLog(false), 2000);
+                            });
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded cursor-pointer"
+                      >
+                        {copiedLog ? (
+                          <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                        ) : (
+                          <Copy className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        {copiedLog
+                          ? isFr
+                            ? 'Copié'
+                            : 'Copied'
+                          : isFr
+                          ? 'Copier'
+                          : 'Copy log'}
+                      </button>
+                    </div>
+                    {showDebugLog && (
+                      <pre className="mt-2 p-2.5 bg-slate-900 text-slate-100 rounded-md text-[11px] font-mono overflow-x-auto whitespace-pre-wrap leading-relaxed">
+                        {diagnosticLines.join('\n')}
+                      </pre>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Warnings */}

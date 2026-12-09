@@ -459,38 +459,79 @@ function valuesMatchGroundTruth(
   return false;
 }
 
+export type TemplateSynthesisOutcome =
+  | 'compiled'
+  | 'no_fields'
+  | 'too_few_lines'
+  | 'no_anchors_matched'
+  | 'too_few_headers'
+  | 'failed_self_verify';
+
+export interface TemplateSynthesisResult {
+  template: DocumentExtractionTemplate | null;
+  outcome: TemplateSynthesisOutcome;
+  candidateRuleCount: number;
+  verifiedRuleCount: number;
+  matchAllCount: number;
+  unmatchedFieldKeys: string[];
+}
+
 /**
- * Self-Verifying Template Compiler (zero extra LLM tokens!):
+ * Self-Verifying Template Compiler with structured, PII-safe diagnostics (zero extra LLM tokens):
  * Given a document's locally extracted text and the LLM's extracted ground-truth fields:
- *   1. Locates the structural heading anchor preceding each extracted value.
+ *   1. Locates the structural heading anchor preceding each extracted value across 3 common PDF layouts:
+ *      (a) delimited same-line (`Label: Value`, `Label, Value`, `Label\tValue`, `Label  Value`)
+ *      (b) space-separated same-line (`Grand total des taxes 3 479,26 $`)
+ *      (c) two-line table layout (label on line `i`, value on line `i + 1`)
  *   2. Rejects any anchor containing PII (addresses, postal codes, account numbers).
  *   3. Picks 2-3 generic top-of-document headings as `matchAll` fingerprints.
  *   4. Immediately runs `executeTemplate()` on the exact same text to self-verify
  *      that every compiled rule reproduces the LLM's output with 100% precision.
  */
-export function synthesizeAndVerifyTemplate(params: {
+export function synthesizeAndVerifyTemplateWithDiagnostics(params: {
   rawText: string;
   fileName: string;
   fileKind: 'pdf' | 'csv' | 'txt';
   llmFields: Array<{ fieldKey: ExtractedFieldKey; value: number | string }>;
   todayIso?: string;
-}): DocumentExtractionTemplate | null {
+}): TemplateSynthesisResult {
   const { rawText, fileName, fileKind, llmFields, todayIso = new Date().toISOString().slice(0, 10) } = params;
-  if (llmFields.length === 0) return null;
+  if (llmFields.length === 0) {
+    return {
+      template: null,
+      outcome: 'no_fields',
+      candidateRuleCount: 0,
+      verifiedRuleCount: 0,
+      matchAllCount: 0,
+      unmatchedFieldKeys: [],
+    };
+  }
 
   const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (lines.length < 2) return null;
+  if (lines.length < 2) {
+    return {
+      template: null,
+      outcome: 'too_few_lines',
+      candidateRuleCount: 0,
+      verifiedRuleCount: 0,
+      matchAllCount: 0,
+      unmatchedFieldKeys: llmFields.map((f) => f.fieldKey),
+    };
+  }
 
   const candidateRules: TemplateFieldRule[] = [];
+  const unmatchedFieldKeys: string[] = [];
 
   for (const field of llmFields) {
     if (!ALLOWED_EXTRACTION_FIELD_KEYS.has(field.fieldKey)) continue;
     // Skip monthsOwned synthesis since LLM computes elapsed months from an acquisition date
     if (field.fieldKey === 'monthsOwned') continue;
 
+    const valueType = defaultValueTypeForField(field.fieldKey);
+    let matchedRule: TemplateFieldRule | null = null;
+
+    // Pass 1: Same-line delimited (`Label: Value`, `Label, Value`, `Label\tValue`, `Label  Value`)
     for (const line of lines) {
-      const valueType = defaultValueTypeForField(field.fieldKey);
-      // Try splitting common key-value delimiters (":", ",", "\t", "  ")
       const sepMatch = line.match(/^([^:,\t]{4,70}?)(?:\s*[:,\t]\s*|\s{2,})(.+)$/);
       if (!sepMatch) continue;
 
@@ -509,17 +550,85 @@ export function synthesizeAndVerifyTemplate(params: {
 
       const testExtracted = extractValueFromSlice(rawRest, testRule, todayIso);
       if (testExtracted !== null && valuesMatchGroundTruth(testExtracted, field.value)) {
-        candidateRules.push(testRule);
+        matchedRule = testRule;
         break;
       }
     }
+
+    // Pass 2: Same-line space-separated numeric/currency PDF row (e.g. "Grand total des taxes 3 479,26 $")
+    if (!matchedRule && valueType !== 'line_text') {
+      for (const line of lines) {
+        const spaceNumMatch = line.match(
+          /^([A-Za-zÀ-ÿ][^0-9$%]{3,68}?)\s+((?:CA?\$|\$)?\s*\d[\d\s\u00A0\u202F.,]*(?:\s*(?:\$|CAD|%))?.*)$/
+        );
+        if (!spaceNumMatch) continue;
+
+        const rawLabel = spaceNumMatch[1].replace(/[:–—-]+$/, '').trim();
+        const rawRest = spaceNumMatch[2].trim();
+        if (!isSafeStructuralAnchor(rawLabel)) continue;
+
+        const testRule: TemplateFieldRule = {
+          fieldKey: field.fieldKey,
+          anchor: rawLabel,
+          valueType,
+          occurrence: 'first',
+          maxDistanceChars: 140,
+          lineOffset: 0,
+        };
+
+        const testExtracted = extractValueFromSlice(rawRest, testRule, todayIso);
+        if (testExtracted !== null && valuesMatchGroundTruth(testExtracted, field.value)) {
+          matchedRule = testRule;
+          break;
+        }
+      }
+    }
+
+    // Pass 3: Two-line PDF table layout (safe structural heading on line i, value on line i + 1)
+    if (!matchedRule) {
+      for (let idx = 0; idx + 1 < lines.length; idx++) {
+        const rawLabel = lines[idx].replace(/[:–—-]+$/, '').trim();
+        const nextLine = lines[idx + 1];
+        if (!isSafeStructuralAnchor(rawLabel)) continue;
+
+        const testRule: TemplateFieldRule = {
+          fieldKey: field.fieldKey,
+          anchor: rawLabel,
+          valueType,
+          occurrence: 'first',
+          maxDistanceChars: 160,
+          lineOffset: 1,
+        };
+
+        const testExtracted = extractValueFromSlice(nextLine, testRule, todayIso);
+        if (testExtracted !== null && valuesMatchGroundTruth(testExtracted, field.value)) {
+          matchedRule = testRule;
+          break;
+        }
+      }
+    }
+
+    if (matchedRule) {
+      candidateRules.push(matchedRule);
+    } else {
+      unmatchedFieldKeys.push(field.fieldKey);
+    }
   }
 
-  if (candidateRules.length === 0) return null;
+  if (candidateRules.length === 0) {
+    return {
+      template: null,
+      outcome: 'no_anchors_matched',
+      candidateRuleCount: 0,
+      verifiedRuleCount: 0,
+      matchAllCount: 0,
+      unmatchedFieldKeys,
+    };
+  }
 
   // Choose 2-3 safe structural fingerprint phrases from header lines + rule anchors
   const matchAllSet = new Set<string>();
-  for (const line of lines.slice(0, 12)) {
+  for (const line of lines.slice(0, 16)) {
     const cleanHeader = line.replace(/[:|,].*$/, '').trim();
     if (isSafeStructuralAnchor(cleanHeader)) {
       matchAllSet.add(cleanHeader);
@@ -532,7 +641,16 @@ export function synthesizeAndVerifyTemplate(params: {
   }
 
   const matchAll = Array.from(matchAllSet);
-  if (matchAll.length < 2) return null;
+  if (matchAll.length < 2) {
+    return {
+      template: null,
+      outcome: 'too_few_headers',
+      candidateRuleCount: candidateRules.length,
+      verifiedRuleCount: 0,
+      matchAllCount: matchAll.length,
+      unmatchedFieldKeys,
+    };
+  }
 
   const baseName = fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
   const safeTitle = isSafeStructuralAnchor(baseName)
@@ -566,13 +684,39 @@ export function synthesizeAndVerifyTemplate(params: {
     }
   }
 
-  if (verifiedRules.length === 0) return null;
+  if (verifiedRules.length === 0) {
+    return {
+      template: null,
+      outcome: 'failed_self_verify',
+      candidateRuleCount: candidateRules.length,
+      verifiedRuleCount: 0,
+      matchAllCount: matchAll.length,
+      unmatchedFieldKeys,
+    };
+  }
 
   return {
-    ...candidate,
-    description: `Auto-compiled from ${verifiedRules.length} verified field anchor(s).`,
-    rules: verifiedRules,
+    template: {
+      ...candidate,
+      description: `Auto-compiled from ${verifiedRules.length} verified field anchor(s).`,
+      rules: verifiedRules,
+    },
+    outcome: 'compiled',
+    candidateRuleCount: candidateRules.length,
+    verifiedRuleCount: verifiedRules.length,
+    matchAllCount: matchAll.length,
+    unmatchedFieldKeys,
   };
+}
+
+export function synthesizeAndVerifyTemplate(params: {
+  rawText: string;
+  fileName: string;
+  fileKind: 'pdf' | 'csv' | 'txt';
+  llmFields: Array<{ fieldKey: ExtractedFieldKey; value: number | string }>;
+  todayIso?: string;
+}): DocumentExtractionTemplate | null {
+  return synthesizeAndVerifyTemplateWithDiagnostics(params).template;
 }
 
 /**
