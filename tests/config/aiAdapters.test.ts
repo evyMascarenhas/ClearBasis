@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import type { Request } from 'express';
 import { AnthropicAdapter } from '../../server/ai/anthropicAdapter.ts';
+import { GeminiAdapter } from '../../server/ai/geminiAdapter.ts';
 import { OpenAiAdapter } from '../../server/ai/openaiAdapter.ts';
 import {
   formatAiProviderError,
@@ -245,6 +246,40 @@ describe('Pluggable Multi-Provider AI Adapters & Factory', () => {
       assert.ok(missingErr.error.includes('OpenAI (ChatGPT)'));
 
       fs.rmSync(dir, { recursive: true, force: true });
+    });
+  });
+
+  describe('GeminiAdapter', () => {
+    it('upgrades retired gemini-2.5-flash to gemini-4-hydrogen and falls back to gemini-3.5-flash-lite on 404/429', async () => {
+      const attemptedModels: string[] = [];
+      const adapter = new GeminiAdapter({
+        apiKey: 'AIzaTestKey',
+        model: 'gemini-2.5-flash',
+        loadSdk: async () =>
+          ({
+            GoogleGenAI: class {
+              models = {
+                generateContent: async (params: { model: string }) => {
+                  attemptedModels.push(params.model);
+                  if (params.model === 'gemini-4-hydrogen') {
+                    throw new Error('429 RESOURCE_EXHAUSTED');
+                  }
+                  return { text: '{"summary":"ok","extractedFields":[]}' };
+                },
+              };
+            },
+          }) as unknown as typeof import('@google/genai'),
+      });
+
+      assert.equal(adapter.model, 'gemini-4-hydrogen');
+      const result = await adapter.extractDocuments({
+        promptText: 'Extract fields',
+        parts: [{ kind: 'text', fileName: 'tax.txt', mimeType: 'text/plain', text: 'Tax $2,800' }],
+      });
+
+      assert.deepEqual(attemptedModels, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+      assert.equal(result.model, 'gemini-3.5-flash-lite');
+      assert.ok(result.rawText.includes('"summary":"ok"'));
     });
   });
 });

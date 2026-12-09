@@ -18,6 +18,17 @@ export interface GeminiAdapterOptions {
   loadSdk?: () => Promise<GeminiSdkModule>;
 }
 
+const RETIRED_GEMINI_MODEL_PATTERN =
+  /^(?:models\/)?(?:gemini-1\.5-|gemini-2\.0-|gemini-2\.5-|gemini-pro$|gemini-3\.1-flash-lite$)/i;
+
+function normalizeGeminiModel(rawModel?: string): string {
+  const trimmed = rawModel?.trim() || '';
+  if (!trimmed || RETIRED_GEMINI_MODEL_PATTERN.test(trimmed)) {
+    return AI_PROVIDER_CATALOG.gemini.defaultModel;
+  }
+  return trimmed.replace(/^models\//i, '');
+}
+
 /**
  * Google Gemini Adapter implementing AiProviderPort.
  * Supports Google Search grounding for market comps and multimodal PDF/image extraction.
@@ -30,7 +41,7 @@ export class GeminiAdapter implements AiProviderPort {
 
   constructor(options: GeminiAdapterOptions) {
     this.apiKey = options.apiKey.trim();
-    this.model = options.model?.trim() || AI_PROVIDER_CATALOG.gemini.defaultModel;
+    this.model = normalizeGeminiModel(options.model);
     this.loadSdk = options.loadSdk ?? (() => import('@google/genai'));
   }
 
@@ -40,7 +51,7 @@ export class GeminiAdapter implements AiProviderPort {
       apiKey: this.apiKey,
       httpOptions: {
         headers: {
-          'User-Agent': 'clearbasis-bff',
+          'User-Agent': 'aistudio-build',
         },
       },
     });
@@ -61,12 +72,17 @@ export class GeminiAdapter implements AiProviderPort {
     return new AiProviderError('gemini', 'UPSTREAM_ERROR', 502, msg);
   }
 
+  private isModelNotFound(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    return msg.includes('NOT_FOUND') || msg.includes('404') || msg.includes('no longer available');
+  }
+
   private async generateWithFallback(
     ai: GeminiClient,
     buildRequest: (modelName: string) => Parameters<GeminiClient['models']['generateContent']>[0]
   ) {
     const candidateModels = Array.from(
-      new Set([this.model, 'gemini-2.5-flash', 'gemini-2.0-flash'])
+      new Set([this.model, 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'])
     );
     let lastErr: unknown = null;
 
@@ -77,6 +93,9 @@ export class GeminiAdapter implements AiProviderPort {
           return { response, usedModel: modelName };
         } catch (err: unknown) {
           lastErr = err;
+          if (this.isModelNotFound(err)) {
+            break; // Try next active model immediately
+          }
           const mapped = this.mapError(err);
           if (mapped.code === 'RATE_LIMITED') {
             break; // Try next fallback model immediately
@@ -175,14 +194,14 @@ export class GeminiAdapter implements AiProviderPort {
     const started = Date.now();
     try {
       const ai = await this.createClient();
-      await ai.models.generateContent({
-        model: this.model,
+      const { usedModel } = await this.generateWithFallback(ai, (modelName) => ({
+        model: modelName,
         contents: 'Reply with OK.',
-      });
+      }));
       return {
         ok: true,
         provider: 'gemini',
-        model: this.model,
+        model: usedModel,
         latencyMs: Date.now() - started,
       };
     } catch (err) {

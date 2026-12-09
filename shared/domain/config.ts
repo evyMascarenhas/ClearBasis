@@ -24,8 +24,8 @@ export const AI_PROVIDER_CATALOG: Readonly<Record<AiProviderId, AiProviderDescri
     label: 'Google Gemini',
     vendor: 'Google AI',
     envVar: 'GEMINI_API_KEY',
-    defaultModel: 'gemini-2.5-flash',
-    suggestedModels: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+    defaultModel: 'gemini-4-hydrogen',
+    suggestedModels: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
     keyPlaceholder: 'AIzaSy...',
     docsUrl: 'https://aistudio.google.com/apikey',
     capabilities: {
